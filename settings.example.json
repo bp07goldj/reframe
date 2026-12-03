@@ -37,6 +37,12 @@
       "enabled": false,
       "channel": "",
       "access_token": ""
+    },
+    "immich": {
+      "enabled": false,
+      "server_url": "",
+      "home_ssid": "",
+      "api_key": ""
     }
   }
 }

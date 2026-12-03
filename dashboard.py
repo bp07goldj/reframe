@@ -33,6 +33,7 @@ UPDATE_HELPER_PATH = "/usr/local/sbin/reframe-apply-update"
 UPDATE_PENDING_PATH = os.path.join(BASE_PATH, ".runtime", "update_pending")
 DIAGNOSTICS_PATH = os.path.join(BASE_PATH, ".runtime", "diagnostics.json")
 REFRAME_LOG_PATH = os.path.join(BASE_PATH, ".runtime", "reframe.log")
+IMMICH_UPLOADED_PATH = os.path.join(BASE_PATH, ".runtime", "immich_uploaded.json")
 
 os.makedirs(PHOTOS_PATH, exist_ok=True)
 os.makedirs(DITHERED_PHOTOS_PATH, exist_ok=True)
@@ -219,6 +220,15 @@ def validate_settings(settings: Dict[str, Any]) -> None:
     boolean(arena.get("enabled"), "extensions.arena.enabled")
     text(arena.get("channel", ""), "extensions.arena.channel", 200)
     text(arena.get("access_token", ""), "extensions.arena.access_token", 4096)
+    immich = section(extensions, "immich", "extensions.immich")
+    boolean(immich.get("enabled"), "extensions.immich.enabled")
+    text(immich.get("server_url", ""), "extensions.immich.server_url", 200)
+    text(immich.get("home_ssid", ""), "extensions.immich.home_ssid", 64)
+    text(immich.get("api_key", ""), "extensions.immich.api_key", 4096)
+
+# Extension secrets the browser can set but never read back.
+EXTENSION_SECRETS = {"arena": "access_token", "immich": "api_key"}
+
 
 class SettingsManager:
     """Manages settings operations for the dashboard."""
@@ -261,6 +271,12 @@ class SettingsManager:
                     "enabled": False,
                     "channel": "",
                     "access_token": ""
+                },
+                "immich": {
+                    "enabled": False,
+                    "server_url": "",
+                    "home_ssid": "",
+                    "api_key": ""
                 }
             }
         }
@@ -284,10 +300,11 @@ class SettingsManager:
     def load_public_settings(self) -> Dict[str, Any]:
         """Load settings safe to return to the browser."""
         settings = self.load_settings()
-        arena_settings = settings.get("extensions", {}).get("arena", {})
-        access_token = arena_settings.get("access_token", "")
-        arena_settings["access_token"] = ""
-        arena_settings["access_token_configured"] = bool(access_token)
+        for extension_id, secret_key in EXTENSION_SECRETS.items():
+            extension_settings = settings.get("extensions", {}).get(extension_id, {})
+            secret = extension_settings.get(secret_key, "")
+            extension_settings[secret_key] = ""
+            extension_settings[f"{secret_key}_configured"] = bool(secret)
         return settings
     
     def save_settings(self, settings: Dict[str, Any]) -> bool:
@@ -356,27 +373,28 @@ class SettingsManager:
         if not isinstance(extensions, dict):
             return settings
 
-        arena_settings = extensions.get("arena")
-        if not isinstance(arena_settings, dict):
-            return settings
+        for extension_id, secret_key in EXTENSION_SECRETS.items():
+            extension_settings = extensions.get(extension_id)
+            if not isinstance(extension_settings, dict):
+                continue
 
-        current_token = (
-            current_settings
-            .get("extensions", {})
-            .get("arena", {})
-            .get("access_token", "")
-        )
-        incoming_token = arena_settings.get("access_token")
-        clear_token = arena_settings.pop("access_token_clear", False)
-        if not isinstance(clear_token, bool):
-            raise SettingsValidationError("extensions.arena.access_token_clear must be true or false")
+            current_secret = (
+                current_settings
+                .get("extensions", {})
+                .get(extension_id, {})
+                .get(secret_key, "")
+            )
+            incoming_secret = extension_settings.get(secret_key)
+            clear_secret = extension_settings.pop(f"{secret_key}_clear", False)
+            if not isinstance(clear_secret, bool):
+                raise SettingsValidationError(f"extensions.{extension_id}.{secret_key}_clear must be true or false")
 
-        if clear_token:
-            arena_settings["access_token"] = ""
-        elif incoming_token is None or incoming_token == "":
-            arena_settings["access_token"] = current_token
+            if clear_secret:
+                extension_settings[secret_key] = ""
+            elif incoming_secret is None or incoming_secret == "":
+                extension_settings[secret_key] = current_secret
 
-        arena_settings.pop("access_token_configured", None)
+            extension_settings.pop(f"{secret_key}_configured", None)
         return settings
 
     def clear_extension_secret(self, extension_id: str, secret_key: str) -> bool:
@@ -891,6 +909,155 @@ class ArenaExtension(DashboardExtension):
             return str(created)
 
 
+class ImmichExtension(DashboardExtension):
+    """Back up original JPEGs and dithered PNGs to a home Immich server.
+
+    The dashboard button uploads one photo. The background loop uploads every
+    new file, but only while the camera is on the home WiFi network. Files are
+    only ever read: nothing on the camera is deleted or changed.
+    """
+
+    id = "immich"
+    label = "Immich"
+    action_label = "immich"
+    requires_dithered = False
+    device_id = "reframe"
+    check_interval = 60
+    # Skip files written in the last few seconds so a photo that is still
+    # being saved is never uploaded half-finished.
+    settle_seconds = 15
+    log = logging.getLogger("uvicorn.error")
+
+    def configured(self, settings: Dict[str, Any]) -> bool:
+        extension_settings = self.get_settings(settings)
+        return (
+            self.enabled(settings)
+            and bool(extension_settings.get("server_url"))
+            and bool(extension_settings.get("api_key"))
+        )
+
+    async def run(self, photo: Dict[str, Any], settings: Dict[str, Any]) -> Dict[str, Any]:
+        photo_id = photo.get("id") or photo.get("photo_id")
+        paths = [
+            path for path in (
+                Path(PHOTOS_PATH) / f"{photo_id}.jpg",
+                Path(DITHERED_PHOTOS_PATH) / f"{photo_id}_dithered.png",
+            )
+            if path.is_file()
+        ]
+        if not paths:
+            raise HTTPException(status_code=404, detail="No files found for this photo")
+        try:
+            uploaded = await self._upload(paths, settings)
+        except httpx.RequestError as e:
+            raise HTTPException(status_code=502, detail=f"Could not reach Immich: {e}")
+        return {
+            "status": "success",
+            "message": f"Sent {len(uploaded)} file(s) to Immich",
+            "extension": self.id
+        }
+
+    async def backup_loop(self) -> None:
+        """Check for new photos every minute for as long as the dashboard runs."""
+        while True:
+            try:
+                await self.backup_new_photos()
+            except Exception as e:
+                self.log.warning("Immich backup: %s", e)
+            await asyncio.sleep(self.check_interval)
+
+    async def backup_new_photos(self) -> None:
+        settings = settings_manager.load_settings()
+        if not self.configured(settings):
+            return
+        home_ssid = str(self.get_settings(settings).get("home_ssid", "")).strip()
+        if home_ssid and await self._current_ssid() != home_ssid:
+            return
+
+        done = self._load_uploaded()
+        now = time.time()
+        pending = [
+            path
+            for folder, pattern in ((PHOTOS_PATH, "*.jpg"), (DITHERED_PHOTOS_PATH, "*.png"))
+            for path in sorted(Path(folder).glob(pattern))
+            if path.name not in done and now - path.stat().st_mtime > self.settle_seconds
+        ]
+        if not pending:
+            return
+
+        self.log.info("Immich backup: %d new file(s) to upload", len(pending))
+        try:
+            uploaded = await self._upload(pending, settings, done)
+        except httpx.RequestError as e:
+            self.log.info("Immich backup: server not reachable, will retry (%s)", e)
+            return
+        self.log.info("Immich backup: uploaded %d file(s)", len(uploaded))
+
+    async def _upload(self, paths: List[Path], settings: Dict[str, Any], done: Optional[set] = None) -> List[str]:
+        """Upload files one at a time, recording each success straight away."""
+        extension_settings = self.get_settings(settings)
+        server_url = str(extension_settings.get("server_url", "")).strip().rstrip("/")
+        api_key = str(extension_settings.get("api_key", "")).strip()
+        done = self._load_uploaded() if done is None else done
+        uploaded = []
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0), headers={"x-api-key": api_key}) as client:
+            for path in paths:
+                stat = path.stat()
+                modified_at = datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat()
+                content = await asyncio.to_thread(path.read_bytes)
+                media_type = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
+                response = await client.post(
+                    f"{server_url}/api/assets",
+                    data={
+                        "deviceAssetId": f"{path.name}-{stat.st_size}",
+                        "deviceId": self.device_id,
+                        "fileCreatedAt": modified_at,
+                        "fileModifiedAt": modified_at,
+                    },
+                    files={"assetData": (path.name, content, media_type)},
+                )
+                # 201 means created; 200 means Immich already had this file.
+                if response.status_code not in (200, 201):
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"Immich rejected {path.name}: HTTP {response.status_code} {response.text[:200]}"
+                    )
+                done.add(path.name)
+                self._save_uploaded(done)
+                uploaded.append(path.name)
+        return uploaded
+
+    async def _current_ssid(self) -> str:
+        """Return the WiFi network name the camera is connected to, or ''."""
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "nmcli", "-t", "-f", "ACTIVE,SSID", "device", "wifi", "list", "--rescan", "no",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+        except (OSError, asyncio.TimeoutError):
+            return ""
+        for line in stdout.decode(errors="replace").splitlines():
+            if line.startswith("yes:"):
+                return line[4:].replace("\\:", ":")
+        return ""
+
+    def _load_uploaded(self) -> set:
+        try:
+            with open(IMMICH_UPLOADED_PATH, "r") as f:
+                return set(json.load(f))
+        except (OSError, ValueError):
+            return set()
+
+    def _save_uploaded(self, done: set) -> None:
+        os.makedirs(os.path.dirname(IMMICH_UPLOADED_PATH), exist_ok=True)
+        temp_path = f"{IMMICH_UPLOADED_PATH}.tmp"
+        with open(temp_path, "w") as f:
+            json.dump(sorted(done), f)
+        os.replace(temp_path, IMMICH_UPLOADED_PATH)
+
+
 class ExtensionRegistry:
     """Registry for server-side dashboard extensions."""
 
@@ -911,11 +1078,17 @@ class ExtensionRegistry:
 # Initialize managers
 settings_manager = SettingsManager()
 photo_manager = PhotoManager()
-extension_registry = ExtensionRegistry([ArenaExtension()])
+immich_extension = ImmichExtension()
+extension_registry = ExtensionRegistry([ArenaExtension(), immich_extension])
 
 # Initialize HTTP client to the hardware service
 REFRAME_API_BASE = os.environ.get("REFRAME_API_BASE", "http://127.0.0.1:8077/api")
 reframe_client = ReframeClient(REFRAME_API_BASE)
+
+@app.on_event("startup")
+async def start_immich_backup():
+    """Run automatic Immich backups in the background of the dashboard."""
+    asyncio.create_task(immich_extension.backup_loop())
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard():
@@ -1895,6 +2068,35 @@ async def dashboard():
                     <div class="setting-group">
                         <button class="reset-btn" id="arena-clear-token-btn" onclick="clearArenaToken()" type="button">clear are.na token</button>
                     </div>
+                    <div class="setting-group">
+                        <div>
+                            <span class="setting-label">immich backup</span>
+                            <select id="immich-enabled" class="setting-input">
+                                <option value="false">disabled</option>
+                                <option value="true">enabled</option>
+                            </select>
+                        </div>
+                        <div class="setting-help">Uploads new photos (original and dithered) every minute while on home WiFi. Never deletes photos.</div>
+                    </div>
+                    <div class="setting-group">
+                        <div>
+                            <span class="setting-label">immich server url</span>
+                            <input type="text" id="immich-server-url" class="setting-input" placeholder="http://192.168.1.68:2283">
+                        </div>
+                    </div>
+                    <div class="setting-group">
+                        <div>
+                            <span class="setting-label">home wifi name</span>
+                            <input type="text" id="immich-home-ssid" class="setting-input" placeholder="only back up on this network">
+                        </div>
+                    </div>
+                    <div class="setting-group">
+                        <div>
+                            <span class="setting-label">immich api key</span>
+                            <input type="password" id="immich-api-key" class="setting-input" placeholder="leave blank to keep saved key">
+                        </div>
+                        <div class="setting-help" id="immich-key-status">No key configured</div>
+                    </div>
                 </div>
                 </div>
                 
@@ -2527,6 +2729,15 @@ async def dashboard():
                 document.getElementById('arena-access-token').value = '';
                 arenaTokenShouldClear = false;
                 updateArenaTokenStatus(Boolean(arenaSettings.access_token_configured));
+
+                const immichSettings = (settings.extensions && settings.extensions.immich) || {};
+                document.getElementById('immich-enabled').value = immichSettings.enabled ? 'true' : 'false';
+                document.getElementById('immich-server-url').value = immichSettings.server_url || '';
+                document.getElementById('immich-home-ssid').value = immichSettings.home_ssid || '';
+                document.getElementById('immich-api-key').value = '';
+                document.getElementById('immich-key-status').textContent = immichSettings.api_key_configured
+                    ? 'Key saved. Leave blank to keep it.'
+                    : 'No key configured';
                 settingsFormSnapshot = getSettingsFormSnapshot();
             }
 
@@ -2657,6 +2868,12 @@ async def dashboard():
                                 channel: document.getElementById('arena-channel').value.trim(),
                                 access_token: document.getElementById('arena-access-token').value.trim(),
                                 access_token_clear: arenaTokenShouldClear
+                            },
+                            immich: {
+                                enabled: document.getElementById('immich-enabled').value === 'true',
+                                server_url: document.getElementById('immich-server-url').value.trim(),
+                                home_ssid: document.getElementById('immich-home-ssid').value.trim(),
+                                api_key: document.getElementById('immich-api-key').value.trim()
                             }
                         }
                     };
@@ -2724,6 +2941,13 @@ async def dashboard():
                                     channel: "",
                                     access_token: "",
                                     access_token_clear: true
+                                },
+                                immich: {
+                                    enabled: false,
+                                    server_url: "",
+                                    home_ssid: "",
+                                    api_key: "",
+                                    api_key_clear: true
                                 }
                             }
                         };
