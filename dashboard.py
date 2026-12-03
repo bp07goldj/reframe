@@ -979,7 +979,9 @@ class ImmichExtension(DashboardExtension):
             path
             for folder, pattern in ((PHOTOS_PATH, "*.jpg"), (DITHERED_PHOTOS_PATH, "*.png"))
             for path in sorted(Path(folder).glob(pattern))
-            if path.name not in done and now - path.stat().st_mtime > self.settle_seconds
+            if path.name not in done
+            and now - path.stat().st_mtime > self.settle_seconds
+            and path.stat().st_size > 0  # an interrupted save leaves an empty file
         ]
         if not pending:
             return
@@ -997,6 +999,7 @@ class ImmichExtension(DashboardExtension):
         extension_settings = self.get_settings(settings)
         server_url = str(extension_settings.get("server_url", "")).strip().rstrip("/")
         api_key = str(extension_settings.get("api_key", "")).strip()
+        background = done is not None
         done = self._load_uploaded() if done is None else done
         uploaded = []
         async with httpx.AsyncClient(timeout=httpx.Timeout(60.0), headers={"x-api-key": api_key}) as client:
@@ -1015,6 +1018,13 @@ class ImmichExtension(DashboardExtension):
                     files={"assetData": (path.name, content, media_type)},
                 )
                 # 201 means created; 200 means Immich already had this file.
+                if background and response.status_code in (400, 413, 415, 422):
+                    # Immich refused this one file; keep going with the rest.
+                    self.log.warning(
+                        "Immich backup: skipped %s: HTTP %d %s",
+                        path.name, response.status_code, response.text[:200]
+                    )
+                    continue
                 if response.status_code not in (200, 201):
                     raise HTTPException(
                         status_code=502,
