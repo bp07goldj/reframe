@@ -921,7 +921,6 @@ class ImmichExtension(DashboardExtension):
     label = "Immich"
     action_label = "immich"
     requires_dithered = False
-    device_id = "reframe"
     check_interval = 60
     # Skip files written in the last few seconds so a photo that is still
     # being saved is never uploaded half-finished.
@@ -1009,10 +1008,9 @@ class ImmichExtension(DashboardExtension):
                 response = await client.post(
                     f"{server_url}/api/assets",
                     data={
-                        "deviceAssetId": f"{path.name}-{stat.st_size}",
-                        "deviceId": self.device_id,
                         "fileCreatedAt": modified_at,
                         "fileModifiedAt": modified_at,
+                        "filename": path.name,
                     },
                     files={"assetData": (path.name, content, media_type)},
                 )
