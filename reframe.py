@@ -81,6 +81,12 @@ DIAGNOSTICS_PATH = os.path.join(RUNTIME_PATH, "diagnostics.json")
 LOG_PATH = os.path.join(RUNTIME_PATH, "reframe.log")
 HDR_HELPER_PATH = os.path.join(BASE_PATH, "scripts", "enable_hdr.sh")
 ORIGINAL_CAPTURE_EXTENSION = "jpg"
+# Full-resolution originals: the Camera Module 3's full sensor mode, cropped to
+# the same 3:2 framing as the display. HDR only works in the 2304x1296 binned
+# mode, so full-resolution originals run with HDR off.
+FULL_RES_SENSOR_SIZE = (4608, 2592)
+FULL_RES_CAPTURE_SIZE = (3888, 2592)
+FULL_RES_JPEG_QUALITY = 90
 DISPLAY_IMAGE_WIDTH = 600
 DISPLAY_IMAGE_HEIGHT = 400
 DISPLAY_PANEL_WIDTH = 400
@@ -312,14 +318,24 @@ def _is_usable_lan_ip(ip_address):
     )
 
 
-def _enable_camera_hdr():
-    """Enable Camera Module 3 HDR after imports but before Picamera2 opens it."""
+def _full_res_originals_enabled(settings_path):
+    """Read camera.full_resolution_originals (default on) before the camera opens."""
+    try:
+        with open(settings_path, "r") as settings_file:
+            settings = json.load(settings_file)
+        return settings.get("camera", {}).get("full_resolution_originals", True) is not False
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def _enable_camera_hdr(enabled=True):
+    """Set Camera Module 3 HDR after imports but before Picamera2 opens it."""
     if not os.path.isfile(HDR_HELPER_PATH):
         logging.warning("HDR helper not found at %s; continuing without HDR", HDR_HELPER_PATH)
         return
 
     try:
-        result = subprocess.run([HDR_HELPER_PATH], timeout=4, check=False)
+        result = subprocess.run([HDR_HELPER_PATH, "1" if enabled else "0"], timeout=4, check=False)
         if result.returncode != 0:
             logging.warning("HDR helper exited with status %s", result.returncode)
     except subprocess.TimeoutExpired:
@@ -466,6 +482,13 @@ class CameraManager:
         self.camera_model = str((getattr(self.picam2, "camera_properties", None) or {}).get("Model") or "unknown")
         self.last_activity_monotonic = time.monotonic()
         self._has_captured = False  # Track if we've taken at least one photo (for adaptive AF)
+        # Fixed for this run: HDR was set to match before the camera opened, so
+        # changing the setting takes effect the next time the service starts.
+        self.full_res_requested = (
+            self.settings.get("camera", {}).get("full_resolution_originals", True) is not False
+            and hasattr(self.picam2, "capture_request")
+        )
+        self.full_res_active = False
         self.configure_camera()
 
     def load_settings(self):
@@ -608,6 +631,12 @@ class CameraManager:
         except Exception:
             pass
 
+        self.full_res_active = False
+        if self.full_res_requested and self._configure_full_res(camera_settings, resolution):
+            self.full_res_active = True
+            self.picam2.start()
+            return
+
         camera_config = self.picam2.create_still_configuration(
             main={"size": (resolution["width"], resolution["height"])}
         )
@@ -640,6 +669,32 @@ class CameraManager:
             logging.warning(f"Could not set autofocus mode: {e}")
 
         self.picam2.start()
+
+    def _configure_full_res(self, camera_settings, resolution):
+        """Full-res YUV main stream for the original, lores stream for the display.
+
+        Returns False (and the caller uses the normal setup) if the camera
+        cannot allocate full-resolution buffers, e.g. with too little CMA.
+        """
+        try:
+            camera_config = self.picam2.create_still_configuration(
+                main={"size": FULL_RES_CAPTURE_SIZE, "format": "YUV420"},
+                lores={"size": (resolution["width"], resolution["height"]), "format": "YUV420"},
+                raw={"size": FULL_RES_SENSOR_SIZE},
+            )
+            camera_config["controls"] = {
+                "ExposureValue": camera_settings.get("exposure_value", 0),
+                "Sharpness": camera_settings.get("sharpness", 3)
+            }
+            self.picam2.configure(camera_config)
+            self.picam2.set_controls({"AfMode": camera_settings.get("autofocus_mode", 2)})
+            logging.info("Full-resolution originals: %dx%d", *FULL_RES_CAPTURE_SIZE)
+            return True
+        except Exception as e:
+            logging.warning("Full-resolution originals unavailable, using %dx%d: %s",
+                            resolution["width"], resolution["height"], e)
+            update_diagnostics("camera", activity="Full-resolution originals unavailable")
+            return False
 
     def update_activity_time(self):
         """Update the last activity timestamp."""
@@ -696,13 +751,21 @@ class CameraManager:
         """Capture a PIL image and camera metadata for EXIF tagging."""
         self._settle_autofocus(fast_mode)
         frame_meta = {}
+        full_res_request = None
         if hasattr(self.picam2, "capture_request"):
             request = self.picam2.capture_request()
             try:
-                image = request.make_image("main")
                 frame_meta = request.get_metadata() or {}
+                if self.full_res_active:
+                    lores_size = self.picam2.camera_config["lores"]["size"]
+                    image = ImageProcessor.yuv420_to_half_size_rgb(request.make_array("lores"), *lores_size)
+                    # The background save encodes the full-res frame, then releases it.
+                    full_res_request = request
+                else:
+                    image = request.make_image("main")
             finally:
-                request.release()
+                if full_res_request is None:
+                    request.release()
         else:
             image = self.picam2.capture_image("main")
 
@@ -719,6 +782,7 @@ class CameraManager:
             "exposure_time_s": exp_us / 1_000_000.0 if isinstance(exp_us, (int, float)) and exp_us > 0 else None,
             "iso": max(1, int(round(gain * 100))) if gain is not None else None,
             "exposure_bias": float(ev) if isinstance(ev, (int, float)) else None,
+            "full_res_request": full_res_request,
         }
         logging.info("Photo captured to memory")
         return image, capture_metadata
@@ -1006,6 +1070,36 @@ class ImageProcessor:
                      f"total={((buffer_time - start_time)*1000):.0f}ms")
 
         return display_buffer, dithered_image
+
+    @staticmethod
+    def yuv420_to_half_size_rgb(array, width, height):
+        """Planar YUV420 from make_array() -> RGB image at half width and height.
+
+        Averaging each 2x2 block of Y gives the same result as reduce(2) on the
+        RGB image, and the chroma planes are already half size, so the display
+        image is built without converting the full lores frame.
+        """
+        Image, _ = _lazy_import_pil()
+        stride = array.shape[1]
+        y_plane = Image.fromarray(array[:height, :width].copy()).reduce(2)
+        u_plane = array[height:height + height // 4].reshape(height // 2, stride // 2)[:, :width // 2]
+        v_plane = array[height + height // 4:height + height // 2].reshape(height // 2, stride // 2)[:, :width // 2]
+        return Image.merge("YCbCr", (
+            y_plane,
+            Image.fromarray(u_plane.copy()),
+            Image.fromarray(v_plane.copy()),
+        )).convert("RGB")
+
+    @staticmethod
+    def encode_yuv420_jpeg(array, width, height, quality=FULL_RES_JPEG_QUALITY):
+        """Encode a planar YUV420 frame straight to JPEG, without an RGB copy."""
+        import simplejpeg
+        import numpy as np
+        stride = array.shape[1]
+        y_plane = np.ascontiguousarray(array[:height, :width])
+        u_plane = np.ascontiguousarray(array[height:height + height // 4].reshape(height // 2, stride // 2)[:, :width // 2])
+        v_plane = np.ascontiguousarray(array[height + height // 4:height + height // 2].reshape(height // 2, stride // 2)[:, :width // 2])
+        return simplejpeg.encode_jpeg_yuv_planes(y_plane, u_plane, v_plane, quality=quality)
 
     @staticmethod
     def resize_image(image, size=DISPLAY_IMAGE_SIZE):
@@ -1876,6 +1970,8 @@ class CameraSystem:
         This minimizes the delay between shutter press and the display starting to refresh.
         """
         busy_light.acquire()
+        full_res_held = [False]
+        save_started = False
         try:
             photo_path = self.file_manager.get_new_file_path(SAVE_PATH, ORIGINAL_CAPTURE_EXTENSION)
             logging.info(f"Capturing photo to: {photo_path}")
@@ -1897,6 +1993,9 @@ class CameraSystem:
 
                 processing_settings = dict(self.camera_manager.settings.get("processing", {}))
                 capture_metadata = result.pop("capture_metadata", None)
+                full_res_request = capture_metadata.pop("full_res_request", None) if capture_metadata else None
+                # The camera frame stays held until the full-res JPEG is encoded.
+                full_res_held[0] = full_res_request is not None
                 dithered_path = os.path.join(PROCESSED_PATH, f"{result['photo_id']}_dithered.png")
 
                 resized_image = ImageProcessor.resize_image(original_image)
@@ -1936,7 +2035,16 @@ class CameraSystem:
                             capture_metadata=capture_metadata,
                             processing_settings=processing_settings,
                         )
-                        original_image.save(photo_path, format="JPEG", exif=jpg_exif)
+                        if full_res_request is not None:
+                            width, height = FULL_RES_CAPTURE_SIZE
+                            jpeg = ImageProcessor.encode_yuv420_jpeg(full_res_request.make_array("main"), width, height)
+                            full_res_request.release()
+                            full_res_held[0] = False
+                            with open(photo_path, "wb") as jpeg_file:
+                                jpeg_file.write(jpeg)
+                            ImageProcessor.patch_jpeg_exif_lossless(photo_path, jpg_exif)
+                        else:
+                            original_image.save(photo_path, format="JPEG", exif=jpg_exif)
                         result["file_size"] = os.path.getsize(photo_path)
                         logging.info(f"Original JPEG saved: {photo_path}")
                         dithered_image.save(dithered_path, format="PNG", exif=png_exif)
@@ -1950,12 +2058,16 @@ class CameraSystem:
                             "Photo save failed",
                         )
                     finally:
+                        if full_res_held[0]:
+                            full_res_request.release()
+                            full_res_held[0] = False
                         save_done_event.set()
                         busy_light.release()
 
                 busy_light.acquire()
                 save_thread = threading.Thread(target=_save_outputs, daemon=True)
                 save_thread.start()
+                save_started = True
 
                 if backfill_on_clock_sync:
                     self._schedule_startup_rtc_exif_backfill(
@@ -1977,6 +2089,8 @@ class CameraSystem:
                 "message": f"Photo capture failed: {str(e)}"
             }
         finally:
+            if full_res_held[0] and not save_started:
+                full_res_request.release()
             busy_light.release()
 
     def display_photo_api(self, photo_id):
@@ -2266,7 +2380,7 @@ def main():
     # Python/Picamera2 imports happen before this point, overlapping the cold
     # boot wait for the camera subdevice. HDR is still applied before the
     # Picamera2 constructor opens the camera.
-    _enable_camera_hdr()
+    _enable_camera_hdr(not _full_res_originals_enabled(startup_settings_path))
     try:
         camera_system = CameraSystem(eink_display=startup_display)
     except Exception as error:

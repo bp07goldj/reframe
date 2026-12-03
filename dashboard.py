@@ -184,6 +184,7 @@ def validate_settings(settings: Dict[str, Any]) -> None:
     resolution = section(camera, "resolution", "camera.resolution")
     integer(resolution.get("width"), "camera.resolution.width", 100, 4000)
     integer(resolution.get("height"), "camera.resolution.height", 100, 4000)
+    boolean(camera.get("full_resolution_originals", True), "camera.full_resolution_originals")
     number(camera.get("exposure_value"), "camera.exposure_value", -2, 2)
     number(camera.get("sharpness"), "camera.sharpness", 0, 10)
     if camera.get("autofocus_mode") not in {0, 1, 2}:
@@ -238,6 +239,7 @@ class SettingsManager:
         self.default_settings = {
             "camera": {
                 "resolution": {"width": 1200, "height": 800},
+                "full_resolution_originals": True,
                 "exposure_value": 0,
                 "sharpness": 3,
                 "autofocus_mode": 2
@@ -1885,6 +1887,16 @@ async def dashboard():
                     </div>
                     <div class="setting-group">
                         <div>
+                            <label class="setting-label" for="full-resolution-originals">original photos</label>
+                            <select id="full-resolution-originals" class="setting-input">
+                                <option value="true">full resolution (10MP, no HDR)</option>
+                                <option value="false">small (1200x800, HDR)</option>
+                            </select>
+                        </div>
+                        <div class="setting-help">Full resolution keeps a 3888x2592 original of every photo; the screen image is unchanged. The camera's HDR mode only works at the small size. Takes effect the next time the camera starts.</div>
+                    </div>
+                    <div class="setting-group">
+                        <div>
                             <span class="setting-label">exposure value</span>
                             <input type="number" id="exposure-value" class="setting-input" step="0.25" min="-2" max="2">
                         </div>
@@ -2703,6 +2715,7 @@ async def dashboard():
                 // Camera settings
                 document.getElementById('resolution-width').value = settings.camera.resolution.width;
                 document.getElementById('resolution-height').value = settings.camera.resolution.height;
+                document.getElementById('full-resolution-originals').value = settings.camera.full_resolution_originals === false ? 'false' : 'true';
                 document.getElementById('exposure-value').value = settings.camera.exposure_value;
                 document.getElementById('sharpness').value = settings.camera.sharpness;
                 document.getElementById('autofocus-mode').value = settings.camera.autofocus_mode;
@@ -2844,6 +2857,7 @@ async def dashboard():
                                 width: parseInt(document.getElementById('resolution-width').value),
                                 height: parseInt(document.getElementById('resolution-height').value)
                             },
+                            full_resolution_originals: document.getElementById('full-resolution-originals').value === 'true',
                             exposure_value: parseFloat(document.getElementById('exposure-value').value),
                             sharpness: parseInt(document.getElementById('sharpness').value),
                             autofocus_mode: parseInt(document.getElementById('autofocus-mode').value)
@@ -2917,6 +2931,7 @@ async def dashboard():
                         const defaultSettings = {
                             camera: {
                                 resolution: {width: 1200, height: 800},
+                                full_resolution_originals: true,
                                 exposure_value: 0,
                                 sharpness: 3,
                                 autofocus_mode: 2
