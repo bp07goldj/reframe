@@ -64,6 +64,11 @@ Ubuntu laptop, hostname `homeserver`, user `josh`, wired `192.168.1.68`
 - **The existing "ordered" dither shifts colours badly** on this uneven palette.
   Knoll pattern dithering with a blue-noise texture fixes it (colour error
   33 → 2.3 in testing). See `tools/dither_compare.py`.
+- **HDR only works in the 2304x1296 sensor mode.** Full-resolution originals
+  (`camera.full_resolution_originals`, default on) therefore run with HDR off;
+  the setting takes effect when the service next starts. Full-res buffers need
+  `dtoverlay=cma,cma-128` in config.txt (the installer adds it); without it the
+  camera falls back to 1200x800.
 
 ## Image pipeline (reframe.py)
 
@@ -71,6 +76,9 @@ Capture (1200x800 by default) → `reduce(2)` to 600x400 → brightness, then co
 enhancement → dither against the 7-entry palette from `palette_blend()` (mix of
 `SATURATED_PALETTE` and `DESATURATED_PALETTE` by `saturation`, default 0.6) →
 display. Original JPEGs go to `photos/`, dithered PNGs to `dithered_photos/`.
+With full-resolution originals, one exposure gives a 3888x2592 YUV main stream
+(encoded to JPEG in the background save thread) and a 1200x800 YUV lores stream
+that becomes the 600x400 display image.
 Josh's settings: saturation 0.6, brightness 1.0, colour 1.2, sharpness 3.
 
 `tools/dither_compare.py` and `tools/effects_compare.py` reproduce this pipeline
