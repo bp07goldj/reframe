@@ -137,6 +137,68 @@ def get_diagnostics():
         return json.loads(json.dumps(_diagnostics))
 
 
+# ═══════════════════════════════════════════════════════════════════
+# HARDWARE: Busy light — the Pi's green ACT LED
+# While reFrame runs, the LED is off when idle and on while capturing,
+# saving or refreshing the display. reframe.service gives the gpio group
+# write access to the LED and restores its normal trigger on stop.
+# ═══════════════════════════════════════════════════════════════════
+class BusyLight:
+    """Reference-counted busy indicator, safe to use from several threads."""
+
+    LED_PATHS = ("/sys/class/leds/ACT", "/sys/class/leds/led0")
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._count = 0
+        self._brightness_path = None
+
+    def start(self):
+        """Take the LED over from the kernel and switch it off."""
+        for led_path in self.LED_PATHS:
+            if not os.path.isdir(led_path):
+                continue
+            try:
+                with open(os.path.join(led_path, "trigger"), "w") as trigger_file:
+                    trigger_file.write("none")
+                self._brightness_path = os.path.join(led_path, "brightness")
+                self._write(0)
+                logging.info("Busy light ready: %s", led_path)
+            except OSError as error:
+                logging.warning("Busy light unavailable: %s", error)
+            return
+
+    def _write(self, value):
+        try:
+            with open(self._brightness_path, "w") as brightness_file:
+                brightness_file.write(str(value))
+        except OSError as error:
+            logging.warning("Busy light disabled after write failure: %s", error)
+            self._brightness_path = None
+
+    def acquire(self):
+        with self._lock:
+            self._count += 1
+            if self._count == 1 and self._brightness_path:
+                self._write(1)
+
+    def release(self):
+        with self._lock:
+            self._count = max(0, self._count - 1)
+            if self._count == 0 and self._brightness_path:
+                self._write(0)
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc_info):
+        self.release()
+
+
+busy_light = BusyLight()
+
+
 _CAMERA_ERROR_MARKERS = (
     "no cameras available",
     "camera __init__ sequence did not complete",
@@ -1487,7 +1549,8 @@ class EInkDisplay:
         self._ensure_initialized()
         if buffer:
             refresh_start = time.monotonic()
-            self.epd.display(buffer, fast_refresh=self._fast_refresh_enabled())
+            with busy_light:
+                self.epd.display(buffer, fast_refresh=self._fast_refresh_enabled())
             refresh_time = time.monotonic() - refresh_start
             return self._check_refresh_health(refresh_time, operation="Display refresh")
         return False
@@ -1508,6 +1571,9 @@ class EInkDisplay:
                 logging.warning("display_buffer_async: previous refresh still in progress, skipping")
                 return
             self._display_busy = True
+        # Taken before the thread starts so the light stays on from capture
+        # straight through the refresh without flickering off in between.
+        busy_light.acquire()
 
         def _refresh():
             try:
@@ -1522,6 +1588,7 @@ class EInkDisplay:
             finally:
                 with self._display_lock:
                     self._display_busy = False
+                busy_light.release()
 
         self._display_thread = threading.Thread(target=_refresh, daemon=True)
         self._display_thread.start()
@@ -1594,7 +1661,8 @@ class EInkDisplay:
         self._ensure_initialized()  # Initialize only when first used
         try:
             refresh_start = time.monotonic()
-            self.epd.Clear(fast_refresh=self._fast_refresh_enabled())
+            with busy_light:
+                self.epd.Clear(fast_refresh=self._fast_refresh_enabled())
             if not self._check_refresh_health(time.monotonic() - refresh_start, operation="Display clear"):
                 return {"success": False, "error": "Display did not report a refresh cycle (BUSY stayed idle)"}
             return {"success": True, "message": "Display cleared"}
@@ -1807,6 +1875,7 @@ class CameraSystem:
         Pipeline: capture to memory → dither+buffer → async display → background file save.
         This minimizes the delay between shutter press and the display starting to refresh.
         """
+        busy_light.acquire()
         try:
             photo_path = self.file_manager.get_new_file_path(SAVE_PATH, ORIGINAL_CAPTURE_EXTENSION)
             logging.info(f"Capturing photo to: {photo_path}")
@@ -1882,7 +1951,9 @@ class CameraSystem:
                         )
                     finally:
                         save_done_event.set()
+                        busy_light.release()
 
+                busy_light.acquire()
                 save_thread = threading.Thread(target=_save_outputs, daemon=True)
                 save_thread.start()
 
@@ -1905,6 +1976,8 @@ class CameraSystem:
                 "error": str(e),
                 "message": f"Photo capture failed: {str(e)}"
             }
+        finally:
+            busy_light.release()
 
     def display_photo_api(self, photo_id):
         """API-style photo display."""
@@ -2184,6 +2257,7 @@ def _start_api_server_in_background(host: str = "127.0.0.1", port: int = 8077):
 def main():
     global camera_system
 
+    busy_light.start()
     startup_settings_path = os.path.join(BASE_PATH, "settings.json")
     startup_display = EInkDisplay(startup_settings_path)
     if _auto_display_enabled(startup_settings_path):
