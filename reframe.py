@@ -1660,7 +1660,7 @@ class DitherExtras:
 
     They are saved to dithered_photos/extras/ after the photo itself, in a
     low-priority thread, so they never delay the shutter or the screen. They
-    need Numba (loaded about 30 s after start-up); without it none are made.
+    need Numba (loaded about 15 s after start-up); without it none are made.
     Photos that missed their extras because the camera was switched off are
     caught up at the next start, but only photos taken since this feature
     first ran.
@@ -1670,7 +1670,7 @@ class DitherExtras:
         self._queue = queue.Queue()
         self._enabled = False
 
-    def start(self, get_processing_settings, delay=30):
+    def start(self, get_processing_settings, delay=10):
         self._get_processing_settings = get_processing_settings
         self._enabled = True
         threading.Thread(target=self._run, args=(delay,), daemon=True, name="dither-extras").start()
