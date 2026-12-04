@@ -91,6 +91,11 @@ Atkinson and Stucki versions to `dithered_photos/extras/` (~0.3 s each).
 They stay on the camera (not uploaded to Immich), the gallery can switch
 between them, deleting a photo deletes them, and photos taken since the
 feature first ran that missed theirs are caught up at the next start.
+`overlays.py` draws the date stamp (saved dithered PNG only,
+`processing.date_stamp`/`date_stamp_colour`) and the screen-only battery/time
+strip (`display.info_strip`; battery from the PiSugar server at
+127.0.0.1:8423, read every minute in the background). Both use local time; the
+Pi's time zone is Europe/London (set by setup.sh).
 Josh's settings: saturation 0.6, brightness 1.0, colour 1.2, sharpness 3.
 
 `tools/dither_compare.py` and `tools/effects_compare.py` reproduce this pipeline
