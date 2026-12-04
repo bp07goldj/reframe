@@ -503,12 +503,15 @@ class CameraManager:
                     "dithering_method": "floyd_steinberg",
                     "bayer_size": 4,
                     "threshold_scale": 1.0,
-                    "tone_curve": DEFAULT_TONE_CURVE
+                    "tone_curve": DEFAULT_TONE_CURVE,
+                    "date_stamp": "bottom_right",
+                    "date_stamp_colour": "red"
                 },
                 "display": {
                     "auto_display": True,
                     "display_timeout": 0,
-                    "fast_refresh": False
+                    "fast_refresh": False,
+                    "info_strip": True
                 },
                 "system": {
                     "auto_refresh_interval": 30,
@@ -871,12 +874,15 @@ class ImageProcessor:
     @staticmethod
     def dither_to_display_buffer(image, saturation=0.6, brightness_factor=1.1, color_factor=1.4,
                                   dithering_method="floyd_steinberg", bayer_size=4, threshold_scale=1.0,
-                                  tone_curve="none"):
+                                  tone_curve="none", screen_overlay=None):
         """Dither an image and produce the packed display buffer in one step.
 
         Returns a tuple of (display_buffer, dithered_pil_image):
         - display_buffer: bytearray ready to send to epd.display()
         - dithered_pil_image: the palette PIL image (for saving as PNG for the dashboard)
+
+        screen_overlay, if given, takes the dithered image and returns a copy
+        with something drawn on it for the screen only (the info strip).
 
         This eliminates the redundant img2buffer() conversion by mapping dither
         palette indices directly to hardware nibble indices during the dither step.
@@ -907,16 +913,23 @@ class ImageProcessor:
 
         dither_time = time.monotonic()
 
+        screen_image = dithered_image
+        if screen_overlay is not None:
+            try:
+                screen_image = screen_overlay(dithered_image)
+            except Exception as e:
+                logging.warning(f"Screen overlay failed: {e}")
+
         # Step 2: extract pixel indices and rotate if needed.
         # The processed image is landscape; the current panel expects portrait.
-        imwidth, imheight = dithered_image.size
+        imwidth, imheight = screen_image.size
         if (imwidth, imheight) == DISPLAY_IMAGE_SIZE:
-            display_image = dithered_image.rotate(90, expand=True)
+            display_image = screen_image.rotate(90, expand=True)
         elif (imwidth, imheight) == DISPLAY_PANEL_SIZE:
-            display_image = dithered_image
+            display_image = screen_image
         else:
             logging.warning(f"dither_to_display_buffer: unexpected size {imwidth}x{imheight}")
-            display_image = dithered_image.rotate(90, expand=True)
+            display_image = screen_image.rotate(90, expand=True)
 
         # Step 3: map palette indices → hardware nibbles and pack
         src_indices = np.frombuffer(display_image.tobytes('raw'), dtype=np.uint8)
@@ -1657,6 +1670,37 @@ class EInkDisplay:
             self.epd.sleep()
 
 
+class BatteryMonitor:
+    """Keeps the PiSugar battery level fresh in the background, so the screen's
+    info strip never waits for it."""
+
+    def __init__(self):
+        self.level = None
+        self.charging = False
+
+    def start(self, interval=60):
+        threading.Thread(target=self._run, args=(interval,), daemon=True, name="battery").start()
+
+    @staticmethod
+    def _ask(command):
+        with socket.create_connection(("127.0.0.1", 8423), timeout=2) as conn:
+            conn.sendall(f"{command}\n".encode())
+            reply = conn.recv(256).decode().strip()
+        return reply.split(":", 1)[1].strip()
+
+    def _run(self, interval):
+        while True:
+            try:
+                self.level = float(self._ask("get battery"))
+                self.charging = self._ask("get battery_charging") == "true"
+            except Exception as e:
+                logging.debug(f"Battery level unavailable: {e}")
+            time.sleep(interval)
+
+
+battery_monitor = BatteryMonitor()
+
+
 class DitherExtras:
     """Makes Atkinson, Stucki and effect versions of each new photo in the background.
 
@@ -1979,6 +2023,13 @@ class CameraSystem:
                 dithered_path = os.path.join(PROCESSED_PATH, f"{result['photo_id']}_dithered.png")
 
                 resized_image = ImageProcessor.resize_image(original_image)
+                captured_at = (capture_metadata or {}).get("captured_at")
+                taken_local = captured_at.astimezone() if isinstance(captured_at, datetime) else datetime.now()
+                screen_overlay = None
+                if display_settings.get("info_strip", True):
+                    import overlays
+                    screen_overlay = lambda img: overlays.add_info_strip(
+                        img, battery_monitor.level, battery_monitor.charging, taken_local)
 
                 # Combined dither + buffer: produces display-ready buffer AND the dithered image
                 display_buffer, dithered_image = ImageProcessor.dither_to_display_buffer(
@@ -1989,7 +2040,8 @@ class CameraSystem:
                     dithering_method=processing_settings.get("dithering_method", "floyd_steinberg"),
                     bayer_size=processing_settings.get("bayer_size", 4),
                     threshold_scale=processing_settings.get("threshold_scale", 1.0),
-                    tone_curve=processing_settings.get("tone_curve", DEFAULT_TONE_CURVE)
+                    tone_curve=processing_settings.get("tone_curve", DEFAULT_TONE_CURVE),
+                    screen_overlay=screen_overlay
                 )
 
                 process_time = time.monotonic()
@@ -2028,7 +2080,15 @@ class CameraSystem:
                             original_image.save(photo_path, format="JPEG", exif=jpg_exif)
                         result["file_size"] = os.path.getsize(photo_path)
                         logging.info(f"Original JPEG saved: {photo_path}")
-                        dithered_image.save(dithered_path, format="PNG", exif=png_exif)
+                        saved_image = dithered_image
+                        corner = processing_settings.get("date_stamp", "bottom_right")
+                        # Skip the stamp if the clock hasn't been set yet.
+                        if corner != "off" and taken_local.year >= 2024:
+                            import overlays
+                            saved_image = overlays.add_date_stamp(
+                                dithered_image, taken_local, corner,
+                                processing_settings.get("date_stamp_colour", "red"))
+                        saved_image.save(dithered_path, format="PNG", exif=png_exif)
                         logging.info(f"Dithered PNG saved: {dithered_path}")
                         dither_extras.add(result["photo_id"], resized_image, processing_settings)
                         update_diagnostics("storage")
@@ -2375,6 +2435,7 @@ def main():
         pass
     logging.info("Camera system initialized")
     dither_extras.start(lambda: camera_system.camera_manager.settings.get("processing", {}))
+    battery_monitor.start()
     capture_on_startup = camera_system.camera_manager.settings.get("system", {}).get("capture_on_startup", True)
     startup_status = "Camera ready"
     try:

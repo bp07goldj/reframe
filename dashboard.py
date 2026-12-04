@@ -206,11 +206,16 @@ def validate_settings(settings: Dict[str, Any]) -> None:
     number(processing.get("threshold_scale", 1.0), "processing.threshold_scale", 0.1, 2)
     if processing.get("tone_curve", "lift_shadows_strong") not in TONE_CURVES:
         raise SettingsValidationError("processing.tone_curve is unsupported")
+    if processing.get("date_stamp", "bottom_right") not in {"off", "bottom_right", "bottom_left", "top_right", "top_left"}:
+        raise SettingsValidationError("processing.date_stamp is unsupported")
+    if processing.get("date_stamp_colour", "red") not in {"red", "yellow", "white"}:
+        raise SettingsValidationError("processing.date_stamp_colour is unsupported")
 
     display = section(settings, "display", "display")
     boolean(display.get("auto_display"), "display.auto_display")
     number(display.get("display_timeout"), "display.display_timeout", 0, 3600)
     boolean(display.get("fast_refresh", False), "display.fast_refresh")
+    boolean(display.get("info_strip", True), "display.info_strip")
 
     system = section(settings, "system", "system")
     integer(system.get("auto_refresh_interval"), "system.auto_refresh_interval", 5, 300)
@@ -256,12 +261,15 @@ class SettingsManager:
                 "brightness_factor": 1.1,
                 "color_factor": 1.4,
                 "dithering_method": "floyd_steinberg",
-                "tone_curve": "lift_shadows_strong"
+                "tone_curve": "lift_shadows_strong",
+                "date_stamp": "bottom_right",
+                "date_stamp_colour": "red"
             },
             "display": {
                 "auto_display": True,
                 "display_timeout": 0,
-                "fast_refresh": False
+                "fast_refresh": False,
+                "info_strip": True
             },
             "system": {
                 "auto_refresh_interval": 30,
@@ -1967,6 +1975,24 @@ async def dashboard():
                         </div>
                         <div class="setting-help">Applied just before dithering. Lifting shadows keeps detail in dark areas; the s-curve adds contrast but loses it.</div>
                     </div>
+                    <div class="setting-group">
+                        <div>
+                            <span class="setting-label">date stamp</span>
+                            <select id="date-stamp" class="setting-input">
+                                <option value="off">off</option>
+                                <option value="bottom_right">bottom right</option>
+                                <option value="bottom_left">bottom left</option>
+                                <option value="top_right">top right</option>
+                                <option value="top_left">top left</option>
+                            </select>
+                            <select id="date-stamp-colour" class="setting-input">
+                                <option value="red">red</option>
+                                <option value="yellow">yellow</option>
+                                <option value="white">white</option>
+                            </select>
+                        </div>
+                        <div class="setting-help">A film-camera style date on the saved dithered photo. Not shown on the screen, and not added to originals.</div>
+                    </div>
                 </div>
                 
                 <div class="settings-section settings-system">
@@ -2038,6 +2064,16 @@ async def dashboard():
                             </select>
                         </div>
                         <div class="setting-help">Fast mode uses an undocumented setting to drive the ePaper display twice as fast. Long-term effects on the display are untested.</div>
+                    </div>
+                    <div class="setting-group">
+                        <div>
+                            <label class="setting-label" for="info-strip">info strip</label>
+                            <select id="info-strip" class="setting-input">
+                                <option value="true">on</option>
+                                <option value="false">off</option>
+                            </select>
+                        </div>
+                        <div class="setting-help">A thin strip along the bottom of the screen with the battery level and the time the photo was taken. Screen only; saved photos don't have it.</div>
                     </div>
                     <div class="setting-group">
                         <div>
@@ -2744,9 +2780,12 @@ async def dashboard():
                 document.getElementById('dithering-method').value =
                     settings.processing.dithering_method === 'ordered' ? 'knoll' : settings.processing.dithering_method;
                 document.getElementById('tone-curve').value = settings.processing.tone_curve || 'lift_shadows_strong';
+                document.getElementById('date-stamp').value = settings.processing.date_stamp || 'bottom_right';
+                document.getElementById('date-stamp-colour').value = settings.processing.date_stamp_colour || 'red';
                 
                 // System settings
                 document.getElementById('fast-refresh').value = settings.display?.fast_refresh === true ? 'true' : 'false';
+                document.getElementById('info-strip').value = settings.display?.info_strip === false ? 'false' : 'true';
                 document.getElementById('camera-name').value = settings.system.camera_name || '';
                 document.getElementById('auto-refresh-interval').value = settings.system.auto_refresh_interval;
                 document.getElementById('auto-timeout-enabled').value = settings.system.auto_timeout_enabled ? 'true' : 'false';
@@ -2881,10 +2920,13 @@ async def dashboard():
                             brightness_factor: parseFloat(document.getElementById('brightness-factor').value),
                             color_factor: parseFloat(document.getElementById('color-factor').value),
                             dithering_method: document.getElementById('dithering-method').value,
-                            tone_curve: document.getElementById('tone-curve').value
+                            tone_curve: document.getElementById('tone-curve').value,
+                            date_stamp: document.getElementById('date-stamp').value,
+                            date_stamp_colour: document.getElementById('date-stamp-colour').value
                         },
                         display: {
-                            fast_refresh: document.getElementById('fast-refresh').value === 'true'
+                            fast_refresh: document.getElementById('fast-refresh').value === 'true',
+                            info_strip: document.getElementById('info-strip').value === 'true'
                         },
                         system: {
                             camera_name: document.getElementById('camera-name').value.trim(),
@@ -2954,10 +2996,13 @@ async def dashboard():
                                 brightness_factor: 1.1,
                                 color_factor: 1.4,
                                 dithering_method: "floyd_steinberg",
-                                tone_curve: "lift_shadows_strong"
+                                tone_curve: "lift_shadows_strong",
+                                date_stamp: "bottom_right",
+                                date_stamp_colour: "red"
                             },
                             display: {
-                                fast_refresh: false
+                                fast_refresh: false,
+                                info_strip: true
                             },
                             system: {
                                 camera_name: "",
