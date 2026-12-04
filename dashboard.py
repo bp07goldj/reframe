@@ -27,6 +27,9 @@ CAMERA_AVAILABLE = False
 BASE_PATH = os.path.dirname(os.path.realpath(__file__))
 PHOTOS_PATH = os.path.join(BASE_PATH, "photos")
 DITHERED_PHOTOS_PATH = os.path.join(BASE_PATH, "dithered_photos")
+DITHER_EXTRAS_PATH = os.path.join(DITHERED_PHOTOS_PATH, "extras")
+# Same names as dithering.TONE_CURVES (not imported: that pulls in numpy).
+TONE_CURVES = {"none", "lift_shadows_gentle", "lift_shadows_strong", "s_curve_gentle", "s_curve_strong"}
 SETTINGS_PATH = os.path.join(BASE_PATH, "settings.json")
 USER_DATA_PATHS = ["settings.json", "photos", "dithered_photos"]
 UPDATE_HELPER_PATH = "/usr/local/sbin/reframe-apply-update"
@@ -194,11 +197,15 @@ def validate_settings(settings: Dict[str, Any]) -> None:
     number(processing.get("saturation"), "processing.saturation", 0, 2)
     number(processing.get("brightness_factor"), "processing.brightness_factor", 0.1, 3)
     number(processing.get("color_factor"), "processing.color_factor", 0.1, 3)
-    if processing.get("dithering_method") not in {"floyd_steinberg", "ordered"}:
+    # "ordered" is the old name for knoll and still accepted.
+    if processing.get("dithering_method") not in {"floyd_steinberg", "knoll", "ordered"}:
         raise SettingsValidationError("processing.dithering_method is unsupported")
-    if processing.get("bayer_size") not in {2, 4, 8}:
+    # bayer_size and threshold_scale are no longer used; old files may still have them.
+    if processing.get("bayer_size", 4) not in {2, 4, 8}:
         raise SettingsValidationError("processing.bayer_size must be 2, 4, or 8")
-    number(processing.get("threshold_scale"), "processing.threshold_scale", 0.1, 2)
+    number(processing.get("threshold_scale", 1.0), "processing.threshold_scale", 0.1, 2)
+    if processing.get("tone_curve", "lift_shadows_strong") not in TONE_CURVES:
+        raise SettingsValidationError("processing.tone_curve is unsupported")
 
     display = section(settings, "display", "display")
     boolean(display.get("auto_display"), "display.auto_display")
@@ -249,8 +256,7 @@ class SettingsManager:
                 "brightness_factor": 1.1,
                 "color_factor": 1.4,
                 "dithering_method": "floyd_steinberg",
-                "bayer_size": 4,
-                "threshold_scale": 1.0
+                "tone_curve": "lift_shadows_strong"
             },
             "display": {
                 "auto_display": True,
@@ -1621,10 +1627,6 @@ async def dashboard():
                 cursor: not-allowed;
             }
             
-            #bayer-settings, #threshold-settings {
-                display: none;
-            }
-            
             .settings-footer-actions {
                 display: grid;
                 grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1947,26 +1949,23 @@ async def dashboard():
                             <span class="setting-label">dithering method</span>
                             <select id="dithering-method" class="setting-input">
                                 <option value="floyd_steinberg">floyd steinberg</option>
-                                <option value="ordered">ordered (bayer)</option>
+                                <option value="knoll">knoll (blue noise)</option>
                             </select>
                         </div>
-                        <div class="setting-help">Floyd–Steinberg is the default; ordered is still experimental</div>
+                        <div class="setting-help">What the screen shows. Floyd–Steinberg is the default. Knoll gives an even, fine pattern with truer colours and takes about 0.3 s longer. Atkinson and Stucki versions of each new photo are also kept on the camera; switch between them in the gallery.</div>
                     </div>
-                    <div class="setting-group" id="bayer-settings">
+                    <div class="setting-group">
                         <div>
-                            <span class="setting-label">bayer matrix size</span>
-                            <select id="bayer-size" class="setting-input">
-                                <option value="2">2x2</option>
-                                <option value="4">4x4</option>
-                                <option value="8">8x8</option>
+                            <span class="setting-label">tone curve</span>
+                            <select id="tone-curve" class="setting-input">
+                                <option value="none">none</option>
+                                <option value="lift_shadows_gentle">lift shadows, gentle</option>
+                                <option value="lift_shadows_strong">lift shadows, stronger</option>
+                                <option value="s_curve_gentle">s-curve, gentle</option>
+                                <option value="s_curve_strong">s-curve, stronger</option>
                             </select>
                         </div>
-                    </div>
-                    <div class="setting-group" id="threshold-settings">
-                        <div>
-                            <span class="setting-label">threshold scale</span>
-                            <input type="number" id="threshold-scale" class="setting-input" min="0.1" max="2.0" step="0.1">
-                        </div>
+                        <div class="setting-help">Applied just before dithering. Lifting shadows keeps detail in dark areas; the s-curve adds contrast but loses it.</div>
                     </div>
                 </div>
                 
@@ -2283,6 +2282,7 @@ async def dashboard():
                             class="photo-image"
                         />
                         <div class="photo-info">
+                            ${renderDitherSwitch(photo)}
                             <div class="photo-actions">
                                 <a href="${photo.original_path}" class="action-btn btn-primary" download onclick="event.stopPropagation()">
                                     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 48 48" style="margin-right: 5px;">
@@ -2313,6 +2313,21 @@ async def dashboard():
                 
                 // Add click handlers for photo cards
                 setupPhotoCardHandlers();
+            }
+
+            function renderDitherSwitch(photo) {
+                const extras = photo.extras || {};
+                if (!photo.has_dithered || Object.keys(extras).length === 0) {
+                    return '';
+                }
+                const versions = [['standard', photo.dithered_path], ...Object.entries(extras)];
+                return `
+                    <div class="photo-actions">
+                        ${versions.map(([name, url]) => `
+                            <button class="action-btn btn-secondary" onclick="event.stopPropagation(); this.closest('.photo-card').querySelector('.photo-image').src = '${url}'">${name}</button>
+                        `).join('')}
+                    </div>
+                `;
             }
 
             function renderExtensionButtons(photo) {
@@ -2515,8 +2530,10 @@ async def dashboard():
                 const photo = photos.find(p => p.id === photoId);
                 if (photo) {
                     // Show dithered version if available, otherwise show original
+                    // (or whichever version the gallery card is showing)
+                    const card = document.querySelector(`.photo-card[data-photo-id="${photoId}"] .photo-image`);
                     const imageToShow = photo.has_dithered ? photo.dithered_path : photo.original_path;
-                    window.open(imageToShow, '_blank');
+                    window.open(card ? card.getAttribute('src') : imageToShow, '_blank');
                 }
             }
             
@@ -2724,12 +2741,9 @@ async def dashboard():
                 document.getElementById('saturation').value = settings.processing.saturation;
                 document.getElementById('brightness-factor').value = settings.processing.brightness_factor;
                 document.getElementById('color-factor').value = settings.processing.color_factor;
-                document.getElementById('dithering-method').value = settings.processing.dithering_method;
-                document.getElementById('bayer-size').value = settings.processing.bayer_size || 4;
-                document.getElementById('threshold-scale').value = settings.processing.threshold_scale || 1.0;
-                
-                // Show/hide ordered dithering settings
-                toggleOrderedSettings();
+                document.getElementById('dithering-method').value =
+                    settings.processing.dithering_method === 'ordered' ? 'knoll' : settings.processing.dithering_method;
+                document.getElementById('tone-curve').value = settings.processing.tone_curve || 'lift_shadows_strong';
                 
                 // System settings
                 document.getElementById('fast-refresh').value = settings.display?.fast_refresh === true ? 'true' : 'false';
@@ -2867,8 +2881,7 @@ async def dashboard():
                             brightness_factor: parseFloat(document.getElementById('brightness-factor').value),
                             color_factor: parseFloat(document.getElementById('color-factor').value),
                             dithering_method: document.getElementById('dithering-method').value,
-                            bayer_size: parseInt(document.getElementById('bayer-size').value),
-                            threshold_scale: parseFloat(document.getElementById('threshold-scale').value)
+                            tone_curve: document.getElementById('tone-curve').value
                         },
                         display: {
                             fast_refresh: document.getElementById('fast-refresh').value === 'true'
@@ -2941,8 +2954,7 @@ async def dashboard():
                                 brightness_factor: 1.1,
                                 color_factor: 1.4,
                                 dithering_method: "floyd_steinberg",
-                                bayer_size: 4,
-                                threshold_scale: 1.0
+                                tone_curve: "lift_shadows_strong"
                             },
                             display: {
                                 fast_refresh: false
@@ -3019,20 +3031,6 @@ async def dashboard():
                         }
                     })
                     .catch(error => console.error('Error updating auto-refresh:', error));
-            }
-            
-            function toggleOrderedSettings() {
-                const ditheringMethod = document.getElementById('dithering-method').value;
-                const bayerSettings = document.getElementById('bayer-settings');
-                const thresholdSettings = document.getElementById('threshold-settings');
-                
-                if (ditheringMethod === 'ordered') {
-                    bayerSettings.style.display = 'block';
-                    thresholdSettings.style.display = 'block';
-                } else {
-                    bayerSettings.style.display = 'none';
-                    thresholdSettings.style.display = 'none';
-                }
             }
             
             function refreshGallery() {
@@ -3476,9 +3474,6 @@ async def dashboard():
                 updateAutoRefreshInterval();
                 updateHealth();
                 
-                // Add event listener for dithering method changes
-                document.getElementById('dithering-method').addEventListener('change', toggleOrderedSettings);
-                
                 // Keep the home indicator and settings health panel current.
                 setInterval(updateHealth, 30000);
             });
@@ -3525,6 +3520,7 @@ async def list_photos(page: int = 1, limit: int = 20):
                     from os.path import basename as _bn
                     dith_name = _bn(photo["dithered_path"])
                     photo["dithered_path"] = f"/dithered/{dith_name}"
+                photo["extras"] = {kind: f"/dithered/extras/{_bn(path)}" for kind, path in (photo.get("extras") or {}).items()}
             except Exception:
                 continue
     except Exception as e:
@@ -3557,6 +3553,7 @@ async def get_photo_info(photo_id: str):
             photo["original_path"] = f"/photos/{_bn(photo['original_path'])}"
         if photo.get("dithered_path"):
             photo["dithered_path"] = f"/dithered/{_bn(photo['dithered_path'])}"
+        photo["extras"] = {kind: f"/dithered/extras/{_bn(path)}" for kind, path in (photo.get("extras") or {}).items()}
         return photo
     except Exception as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -3573,6 +3570,17 @@ async def serve_original_photo(filename: str):
 async def serve_dithered_photo(filename: str):
     """Serve dithered photo file."""
     file_path = os.path.join(DITHERED_PHOTOS_PATH, filename)
+    if not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail="Dithered photo not found")
+    return FileResponse(file_path)
+
+
+@app.get("/dithered/extras/{filename}")
+async def serve_dither_extra(filename: str):
+    """Serve an Atkinson or Stucki version of a photo."""
+    if filename != os.path.basename(filename):
+        raise HTTPException(status_code=400, detail="Invalid photo filename")
+    file_path = os.path.join(DITHER_EXTRAS_PATH, filename)
     if not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="Dithered photo not found")
     return FileResponse(file_path)

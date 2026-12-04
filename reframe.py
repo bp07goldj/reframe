@@ -57,6 +57,7 @@ def _lazy_import_fastapi():
             uvicorn = None
     return _API_AVAILABLE
 
+import queue
 import threading
 import time
 import struct
@@ -76,6 +77,10 @@ if os.path.exists(libdir):
 BASE_PATH = os.path.dirname(os.path.realpath(__file__))
 SAVE_PATH = os.path.join(BASE_PATH, "photos")
 PROCESSED_PATH = os.path.join(BASE_PATH, "dithered_photos")
+# Atkinson and Stucki versions of each new photo (camera only, not backed up)
+EXTRAS_PATH = os.path.join(PROCESSED_PATH, "extras")
+EXTRA_DITHERS = ("atkinson", "stucki")
+DEFAULT_TONE_CURVE = "lift_shadows_strong"  # matches dithering.DEFAULT_TONE_CURVE
 RUNTIME_PATH = os.path.join(BASE_PATH, ".runtime")
 DIAGNOSTICS_PATH = os.path.join(RUNTIME_PATH, "diagnostics.json")
 LOG_PATH = os.path.join(RUNTIME_PATH, "reframe.log")
@@ -495,7 +500,8 @@ class CameraManager:
                     "color_factor": 1.4,
                     "dithering_method": "floyd_steinberg",
                     "bayer_size": 4,
-                    "threshold_scale": 1.0
+                    "threshold_scale": 1.0,
+                    "tone_curve": DEFAULT_TONE_CURVE
                 },
                 "display": {
                     "auto_display": True,
@@ -793,159 +799,6 @@ class ImageProcessor:
     """Handles image processing, including resizing, dithering, and saving."""
 
     @staticmethod
-    def get_bayer_matrix(size):
-        """Generate Bayer matrix for ordered dithering."""
-        np = _lazy_import_numpy()
-        if size == 2:
-            return np.array([[0, 2], [3, 1]], dtype=np.float32) / 4.0
-        elif size == 4:
-            return np.array([
-                [0, 8, 2, 10],
-                [12, 4, 14, 6],
-                [3, 11, 1, 9],
-                [15, 7, 13, 5]
-            ], dtype=np.float32) / 16.0
-        elif size == 8:
-            return np.array([
-                [0, 32, 8, 40, 2, 34, 10, 42],
-                [48, 16, 56, 24, 50, 18, 58, 26],
-                [12, 44, 4, 36, 14, 46, 6, 38],
-                [60, 28, 52, 20, 62, 30, 54, 22],
-                [3, 35, 11, 43, 1, 33, 9, 41],
-                [51, 19, 59, 27, 49, 17, 57, 25],
-                [15, 47, 7, 39, 13, 45, 5, 37],
-                [63, 31, 55, 23, 61, 29, 53, 21]
-            ], dtype=np.float32) / 64.0
-        else:
-            # Default to 4x4 if unsupported size
-            return ImageProcessor.get_bayer_matrix(4)
-
-    @staticmethod
-    def apply_ordered_dithering(image, saturation=0.6, brightness_factor=1.1, color_factor=1.4,
-                               bayer_size=4, threshold_scale=1.0):
-        """Apply ordered dithering using standard Bayer threshold + LUT nearest-color."""
-        Image, ImageEnhance = _lazy_import_pil()
-        np = _lazy_import_numpy()
-
-        import time
-        start_time = time.monotonic()
-
-        # Ensure the image is in RGB mode
-        if image.mode != "RGB":
-            image = image.convert("RGB")
-
-        # Adjust brightness
-        enhancer = ImageEnhance.Brightness(image)
-        image = enhancer.enhance(brightness_factor)
-
-        # Adjust color intensity
-        enhancer = ImageEnhance.Color(image)
-        image = enhancer.enhance(color_factor)
-
-        # Convert image to numpy array
-        img_array = np.array(image, dtype=np.float32)
-        height, width = img_array.shape[:2]
-
-        # Get Bayer matrix and tile it to cover the entire image
-        bayer_matrix = ImageProcessor.get_bayer_matrix(bayer_size)
-        y_tiles = (height + bayer_size - 1) // bayer_size
-        x_tiles = (width + bayer_size - 1) // bayer_size
-        threshold_matrix = np.tile(bayer_matrix, (y_tiles, x_tiles))[:height, :width]
-
-        # Build the blended palette (same as Floyd-Steinberg)
-        palette_colors = []
-        color_indices = [0, 1, 5, 4, 0, 3, 2]
-        for i in color_indices:
-            rs, gs, bs = [c * saturation for c in SATURATED_PALETTE[i]]
-            rd, gd, bd = [c * (1.0 - saturation) for c in DESATURATED_PALETTE[i]]
-            palette_colors.append([int(rs + rd), int(gs + gd), int(bs + bd)])
-        pal = np.array(palette_colors, dtype=np.float32)
-
-        # --- Precompute 32K nearest-color LUT (CIELAB distance) ---
-        # CIELAB properly separates lightness from chromaticity, preventing
-        # neutral grays from matching green (which has similar luminance).
-        def _rgb_to_lab_batch(rgb):
-            """Convert (N,3) float32 RGB [0-255] to CIELAB. Fully vectorized."""
-            c = rgb / 255.0
-            linear = np.where(c > 0.04045, ((c + 0.055) / 1.055) ** 2.4, c / 12.92)
-            M = np.array([[0.4124564, 0.3575761, 0.1804375],
-                          [0.2126729, 0.7151522, 0.0721750],
-                          [0.0193339, 0.1191920, 0.9503041]], dtype=np.float32)
-            xyz = linear @ M.T
-            xyz[:, 0] /= 0.95047
-            xyz[:, 2] /= 1.08883
-            f = np.where(xyz > 0.008856, np.cbrt(xyz), (903.3 * xyz + 16.0) / 116.0)
-            lab = np.empty_like(xyz)
-            lab[:, 0] = 116.0 * f[:, 1] - 16.0
-            lab[:, 1] = 500.0 * (f[:, 0] - f[:, 1])
-            lab[:, 2] = 200.0 * (f[:, 1] - f[:, 2])
-            return lab
-
-        # Build all possible 5-bit RGB values (32 levels per channel)
-        r_vals = np.arange(32, dtype=np.float32) * 8 + 4
-        g_vals = np.arange(32, dtype=np.float32) * 8 + 4
-        b_vals = np.arange(32, dtype=np.float32) * 8 + 4
-        rr, gg, bb = np.meshgrid(r_vals, g_vals, b_vals, indexing='ij')
-        all_rgb = np.stack([rr, gg, bb], axis=-1).reshape(-1, 3)  # (32768, 3)
-
-        # Convert to CIELAB
-        all_lab = _rgb_to_lab_batch(all_rgb)
-        pal_lab = _rgb_to_lab_batch(pal)
-
-        # Compute CIELAB ΔE² to each palette color
-        # all_lab: (32768, 3), pal_lab: (7, 3) → distances: (32768, 7)
-        diff = all_lab[:, np.newaxis, :] - pal_lab[np.newaxis, :, :]
-        distances = np.sum(diff * diff, axis=2)
-        nearest_lut = np.argmin(distances, axis=1).astype(np.uint8)  # (32768,)
-
-        lut_time = time.monotonic()
-        logging.info(f"LUT built in {(lut_time - start_time)*1000:.1f}ms")
-
-        # --- Per-channel Bayer thresholds derived from palette spacing ---
-        # Compute max gap between successive sorted values per channel
-        thresholds = np.zeros(3, dtype=np.float32)
-        for ch in range(3):
-            vals = np.sort(pal[:, ch])
-            if len(vals) > 1:
-                gaps = np.diff(vals)
-                thresholds[ch] = float(np.max(gaps))
-            else:
-                thresholds[ch] = 256.0
-        thresholds *= threshold_scale
-
-        # --- Apply standard ordered dithering (Bayer noise + nearest color) ---
-        # For each pixel: Attempt = Input + (threshold_value - 0.5) * Threshold
-        # Then find nearest color from palette
-        noise_r = (threshold_matrix - 0.5) * thresholds[0]
-        noise_g = (threshold_matrix - 0.5) * thresholds[1]
-        noise_b = (threshold_matrix - 0.5) * thresholds[2]
-
-        dithered = np.empty_like(img_array)
-        dithered[:, :, 0] = np.clip(img_array[:, :, 0] + noise_r, 0, 255)
-        dithered[:, :, 1] = np.clip(img_array[:, :, 1] + noise_g, 0, 255)
-        dithered[:, :, 2] = np.clip(img_array[:, :, 2] + noise_b, 0, 255)
-
-        # Quantize to 5 bits and look up nearest color from LUT
-        dithered_q = (dithered / 8).astype(np.int32)
-        dithered_q = np.clip(dithered_q, 0, 31)
-        lut_keys = (dithered_q[:, :, 0] << 10) | (dithered_q[:, :, 1] << 5) | dithered_q[:, :, 2]
-        output_array = nearest_lut[lut_keys].astype(np.uint8)
-
-        # Build output palette image
-        palette_flat = []
-        for color in palette_colors:
-            palette_flat.extend(color)
-        palette_flat += [0, 0, 0] * (256 - len(palette_colors))
-
-        output_image = Image.fromarray(output_array, mode='P')
-        output_image.putpalette(palette_flat)
-
-        end_time = time.monotonic()
-        logging.info(f"Ordered dithering completed in {(end_time - start_time)*1000:.1f}ms for {height}x{width} image")
-
-        return output_image
-
-    @staticmethod
     def palette_blend(saturation, dtype='uint8'):
         """Blend between desaturated and saturated palettes based on saturation."""
         palette = []
@@ -960,44 +813,63 @@ class ImageProcessor:
         return palette
 
     @staticmethod
+    def prepare_for_dither(image, brightness_factor=1.1, color_factor=1.4, tone_curve="none"):
+        """Brightness, colour and tone curve: the RGB image every dither method starts from."""
+        _, ImageEnhance = _lazy_import_pil()
+        import dithering
+
+        if image.mode != "RGB":
+            image = image.convert("RGB")
+        image = ImageEnhance.Brightness(image).enhance(brightness_factor)
+        image = ImageEnhance.Color(image).enhance(color_factor)
+        return dithering.apply_tone_curve(image, tone_curve)
+
+    @staticmethod
+    def palette_image(saturation):
+        """A palette-mode PIL image holding the blended dither palette."""
+        Image, _ = _lazy_import_pil()
+        palette = ImageProcessor.palette_blend(saturation)
+        palette_image = Image.new("P", (1, 1))
+        palette_image.putpalette(palette + [0, 0, 0] * (256 - len(palette) // 3))
+        return palette_image
+
+    @staticmethod
+    def indices_to_image(indices, saturation):
+        """Wrap an array of palette indices as a palette PIL image."""
+        Image, _ = _lazy_import_pil()
+        output_image = Image.fromarray(indices, mode="P")
+        output_image.putpalette(ImageProcessor.palette_image(saturation).getpalette())
+        return output_image
+
+    @staticmethod
     def apply_dithering(image, saturation=0.6, brightness_factor=1.1, color_factor=1.4,
-                       dithering_method="floyd_steinberg", bayer_size=4, threshold_scale=1.0):
-        """Applies brightness, color enhancement, and dithering."""
-        if dithering_method == "ordered":
-            return ImageProcessor.apply_ordered_dithering(
-                image, saturation, brightness_factor, color_factor, bayer_size, threshold_scale
-            )
-        else:
-            Image, ImageEnhance = _lazy_import_pil()
+                       dithering_method="floyd_steinberg", bayer_size=4, threshold_scale=1.0,
+                       tone_curve="none"):
+        """Applies brightness, color enhancement, tone curve and dithering.
 
-            # Default Floyd-Steinberg dithering
-            # Ensure the image is in RGB mode
-            if image.mode != "RGB":
-                image = image.convert("RGB")
+        bayer_size and threshold_scale are no longer used; "ordered" (the old
+        Bayer method) now means Knoll pattern dithering.
+        """
+        Image, _ = _lazy_import_pil()
+        image = ImageProcessor.prepare_for_dither(image, brightness_factor, color_factor, tone_curve)
 
-            # Adjust brightness
-            enhancer = ImageEnhance.Brightness(image)
-            image = enhancer.enhance(brightness_factor)
+        if dithering_method in ("knoll", "ordered"):
+            np = _lazy_import_numpy()
+            import dithering
+            start_time = time.monotonic()
+            pal = np.array(ImageProcessor.palette_blend(saturation), dtype=np.float32).reshape(-1, 3)
+            output_image = ImageProcessor.indices_to_image(dithering.knoll(image, pal), saturation)
+            logging.info(f"Knoll dithering completed in {(time.monotonic() - start_time)*1000:.0f}ms "
+                         f"(numba={dithering.numba_ready.is_set()})")
+            return output_image
 
-            # Adjust saturation
-            enhancer = ImageEnhance.Color(image)
-            image = enhancer.enhance(color_factor)
-
-            # Blend the palette
-            palette = ImageProcessor.palette_blend(saturation)
-
-            # Create a new palette image
-            palette_image = Image.new("P", (1, 1))
-            palette_image.putpalette(palette + [0, 0, 0] * (256 - len(palette) // 3))
-
-            # Convert the image using the custom palette and Floyd-Steinberg dithering
-            converted_image = image.quantize(palette=palette_image, dither=Image.FLOYDSTEINBERG)
-
-            return converted_image
+        # Default Floyd-Steinberg dithering
+        return image.quantize(palette=ImageProcessor.palette_image(saturation), dither=Image.FLOYDSTEINBERG)
 
     @staticmethod
     def dither_to_display_buffer(image, saturation=0.6, brightness_factor=1.1, color_factor=1.4,
-                                  dithering_method="floyd_steinberg", bayer_size=4, threshold_scale=1.0):
+                                  dithering_method="floyd_steinberg", bayer_size=4, threshold_scale=1.0,
+                                  tone_curve="none"):
         """Dither an image and produce the packed display buffer in one step.
 
         Returns a tuple of (display_buffer, dithered_pil_image):
@@ -1028,7 +900,7 @@ class ImageProcessor:
         # Step 1: run the normal dithering to get the palette image
         dithered_image = ImageProcessor.apply_dithering(
             image, saturation, brightness_factor, color_factor,
-            dithering_method, bayer_size, threshold_scale
+            dithering_method, bayer_size, threshold_scale, tone_curve
         )
 
         dither_time = time.monotonic()
@@ -1233,12 +1105,9 @@ class ImageProcessor:
             sat = processing_settings.get("saturation", 0.6)
             bright = processing_settings.get("brightness_factor", 1.1)
             color = processing_settings.get("color_factor", 1.4)
-            if method == "ordered":
-                bayer = processing_settings.get("bayer_size", 4)
-                scale = processing_settings.get("threshold_scale", 1.0)
-                exif[0x010E] = f"Ordered {bayer}x{bayer} (sat {sat}, bright {bright}, color {color}, scale {scale})"
-            else:
-                exif[0x010E] = f"Floyd-Steinberg (sat {sat}, bright {bright}, color {color})"
+            curve = processing_settings.get("tone_curve", DEFAULT_TONE_CURVE)
+            name = "Knoll blue noise" if method in ("knoll", "ordered") else "Floyd-Steinberg"
+            exif[0x010E] = f"{name} (sat {sat}, bright {bright}, color {color}, curve {curve})"
 
         if exif_ifd:
             exif[0x8769] = exif_ifd
@@ -1328,7 +1197,8 @@ class ImageProcessor:
                 color_factor=processing_settings.get("color_factor", 1.4),
                 dithering_method=processing_settings.get("dithering_method", "floyd_steinberg"),
                 bayer_size=processing_settings.get("bayer_size", 4),
-                threshold_scale=processing_settings.get("threshold_scale", 1.0)
+                threshold_scale=processing_settings.get("threshold_scale", 1.0),
+                tone_curve=processing_settings.get("tone_curve", DEFAULT_TONE_CURVE)
             )
 
             # Save processed image as PNG (keep palette if present) with EXIF
@@ -1439,6 +1309,12 @@ class FileManager:
             dithered_path = os.path.join(self.processed_path, f"{photo_id}_dithered.png")
             has_dithered = os.path.exists(dithered_path)
 
+            extras = {}
+            for kind in EXTRA_DITHERS:
+                extra_path = os.path.join(EXTRAS_PATH, f"{photo_id}_{kind}.png")
+                if os.path.exists(extra_path):
+                    extras[kind] = extra_path
+
             # Get file stats
             original_stat = os.stat(original_path)
 
@@ -1447,6 +1323,7 @@ class FileManager:
                 "original_path": original_path,
                 "dithered_path": dithered_path if has_dithered else None,
                 "has_dithered": has_dithered,
+                "extras": extras,
                 "file_size": original_stat.st_size,
                 "created_at": original_stat.st_mtime,
                 "filename": os.path.basename(original_path)
@@ -1491,7 +1368,8 @@ class FileManager:
         # Delete processed version (both png and legacy jpg)
         dithered_png = os.path.join(self.processed_path, f"{photo_id}_dithered.png")
         dithered_jpg = os.path.join(self.processed_path, f"{photo_id}_dithered.jpg")
-        for p in (dithered_png, dithered_jpg):
+        extras = [os.path.join(EXTRAS_PATH, f"{photo_id}_{kind}.png") for kind in EXTRA_DITHERS]
+        for p in (dithered_png, dithered_jpg, *extras):
             if os.path.exists(p):
                 os.remove(p)
                 deleted_files.append(p)
@@ -1777,6 +1655,110 @@ class EInkDisplay:
             self.epd.sleep()
 
 
+class DitherExtras:
+    """Makes Atkinson and Stucki versions of each new photo in the background.
+
+    They are saved to dithered_photos/extras/ after the photo itself, in a
+    low-priority thread, so they never delay the shutter or the screen. They
+    need Numba (loaded about 30 s after start-up); without it none are made.
+    Photos that missed their extras because the camera was switched off are
+    caught up at the next start, but only photos taken since this feature
+    first ran.
+    """
+
+    def __init__(self):
+        self._queue = queue.Queue()
+        self._enabled = False
+
+    def start(self, get_processing_settings, delay=30):
+        self._get_processing_settings = get_processing_settings
+        self._enabled = True
+        threading.Thread(target=self._run, args=(delay,), daemon=True, name="dither-extras").start()
+
+    def add(self, photo_id, image, processing_settings):
+        if self._enabled:
+            self._queue.put((photo_id, image, dict(processing_settings)))
+
+    def _run(self, delay):
+        try:
+            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+        except (AttributeError, OSError):
+            pass
+        time.sleep(delay)
+        import dithering
+        start = time.monotonic()
+        if not dithering.warm_up():
+            self._enabled = False
+            self._queue = queue.Queue()
+            return
+        logging.info(f"Dither extras ready ({time.monotonic() - start:.1f}s to load Numba)")
+        try:
+            os.makedirs(EXTRAS_PATH, exist_ok=True)
+            marker = os.path.join(EXTRAS_PATH, ".since")
+            if not os.path.exists(marker):
+                open(marker, "w").close()
+            self._catch_up(os.path.getmtime(marker))
+        except Exception as e:
+            logging.error(f"Dither extras catch-up failed: {e}")
+        while True:
+            self._make(*self._queue.get())
+
+    def _catch_up(self, since):
+        """Queue photos taken since `since` that are missing an extra."""
+        Image, _ = _lazy_import_pil()
+        for name in sorted(os.listdir(PROCESSED_PATH)):
+            if not name.endswith("_dithered.png"):
+                continue
+            photo_id = name[:-len("_dithered.png")]
+            mtime = os.path.getmtime(os.path.join(PROCESSED_PATH, name))
+            # Older photos are skipped; very new ones are already queued.
+            if mtime < since or time.time() - mtime < 60:
+                continue
+            if all(os.path.exists(os.path.join(EXTRAS_PATH, f"{photo_id}_{kind}.png")) for kind in EXTRA_DITHERS):
+                continue
+            original = os.path.join(SAVE_PATH, f"{photo_id}.{ORIGINAL_CAPTURE_EXTENSION}")
+            try:
+                with Image.open(original) as img:
+                    image = ImageProcessor.resize_image(img.convert("RGB"))
+            except Exception as e:
+                logging.warning(f"Dither extras: could not read {original}: {e}")
+                continue
+            self._make(photo_id, image, self._get_processing_settings())
+
+    def _make(self, photo_id, image, processing_settings):
+        import dithering
+        np = _lazy_import_numpy()
+        todo = [kind for kind in EXTRA_DITHERS
+                if not os.path.exists(os.path.join(EXTRAS_PATH, f"{photo_id}_{kind}.png"))]
+        # Skip photos deleted since they were taken.
+        if not todo or not os.path.exists(os.path.join(PROCESSED_PATH, f"{photo_id}_dithered.png")):
+            return
+        busy_light.acquire()
+        try:
+            saturation = processing_settings.get("saturation", 0.6)
+            prepared = ImageProcessor.prepare_for_dither(
+                image,
+                brightness_factor=processing_settings.get("brightness_factor", 1.1),
+                color_factor=processing_settings.get("color_factor", 1.4),
+                tone_curve=processing_settings.get("tone_curve", DEFAULT_TONE_CURVE),
+            )
+            pal = np.array(ImageProcessor.palette_blend(saturation), dtype=np.float32).reshape(-1, 3)
+            for kind in todo:
+                start = time.monotonic()
+                indices = dithering.error_diffusion(prepared, pal, kind)
+                path = os.path.join(EXTRAS_PATH, f"{photo_id}_{kind}.png")
+                ImageProcessor.indices_to_image(indices, saturation).save(f"{path}.tmp", format="PNG")
+                os.replace(f"{path}.tmp", path)
+                logging.info(f"Dither extra saved: {path} ({(time.monotonic() - start)*1000:.0f}ms)")
+        except Exception as e:
+            logging.error(f"Dither extras failed for {photo_id}: {e}")
+        finally:
+            busy_light.release()
+
+
+dither_extras = DitherExtras()
+
+
 class CameraSystem:
     """Complete camera system that implements dashboard-like functionality."""
 
@@ -1994,7 +1976,8 @@ class CameraSystem:
                     color_factor=processing_settings.get("color_factor", 1.4),
                     dithering_method=processing_settings.get("dithering_method", "floyd_steinberg"),
                     bayer_size=processing_settings.get("bayer_size", 4),
-                    threshold_scale=processing_settings.get("threshold_scale", 1.0)
+                    threshold_scale=processing_settings.get("threshold_scale", 1.0),
+                    tone_curve=processing_settings.get("tone_curve", DEFAULT_TONE_CURVE)
                 )
 
                 process_time = time.monotonic()
@@ -2035,6 +2018,7 @@ class CameraSystem:
                         logging.info(f"Original JPEG saved: {photo_path}")
                         dithered_image.save(dithered_path, format="PNG", exif=png_exif)
                         logging.info(f"Dithered PNG saved: {dithered_path}")
+                        dither_extras.add(result["photo_id"], resized_image, processing_settings)
                         update_diagnostics("storage")
                     except Exception as e:
                         logging.error(f"Error saving photo outputs: {e}")
@@ -2378,6 +2362,7 @@ def main():
     except OSError:
         pass
     logging.info("Camera system initialized")
+    dither_extras.start(lambda: camera_system.camera_manager.settings.get("processing", {}))
     capture_on_startup = camera_system.camera_manager.settings.get("system", {}).get("capture_on_startup", True)
     startup_status = "Camera ready"
     try:
@@ -2539,8 +2524,7 @@ def demo_api_usage():
 
         print("\n=== Reprocessing with Different Settings ===")
         new_settings = {
-            "dithering_method": "ordered",
-            "bayer_size": 8,
+            "dithering_method": "knoll",
             "saturation": 0.8
         }
         reprocess_result = camera_system.reprocess_photo_api(photo_id, new_settings)

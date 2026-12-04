@@ -68,6 +68,11 @@ sudo apt install -y -qq \
     netcat-openbsd \
     wget
 
+# Numba makes the extra dither methods fast. Optional: reFrame runs without it.
+# --no-install-recommends avoids pulling in ~600 MB of extras.
+sudo apt install -y -qq --no-install-recommends python3-numba \
+    || warn "Numba not installed; Atkinson/Stucki extras will be skipped"
+
 info "System packages installed"
 
 step "Enabling I2C"
