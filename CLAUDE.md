@@ -58,12 +58,17 @@ Ubuntu laptop, hostname `homeserver`, user `josh`, wired `192.168.1.68`
   settings fails with "error saving settings". Old settings files without the
   new keys must keep working.
 - **New dithering method names must be added to the allowed set** in
-  `validate_settings()` (currently only `floyd_steinberg` and `ordered`).
+  `validate_settings()` (currently `floyd_steinberg`, `knoll`, and `ordered`,
+  the old name for `knoll`).
 - `cdn.pisugar.com` doesn't resolve on Josh's broadband; the installer needs
   `163.181.246.195 cdn.pisugar.com` in `/etc/hosts` (setup.sh adds it).
-- **The existing "ordered" dither shifts colours badly** on this uneven palette.
-  Knoll pattern dithering with a blue-noise texture fixes it (colour error
-  33 → 2.3 in testing). See `tools/dither_compare.py`.
+- **The old Bayer "ordered" dither shifted colours badly** on this uneven
+  palette, so it was replaced by Knoll pattern dithering with a blue-noise
+  texture (colour error 33 → 2.3 in testing).
+- **Numba** (`python3-numba`, installed with `--no-install-recommends`; with
+  recommends it pulls in ~600 MB) compiles the per-pixel loops in
+  `dithering.py`. Importing it takes 4-14 s, so it loads in a background
+  thread 10 s after start-up and nothing on the shutter path waits for it.
 - **HDR only works in the 2304x1296 sensor mode.** The sensor's 12MP mode
   needs HDR off and more CMA than the 64 MB default (tested: it fails to
   allocate). Josh chose HDR, so full-resolution originals
@@ -73,12 +78,19 @@ Ubuntu laptop, hostname `homeserver`, user `josh`, wired `192.168.1.68`
 ## Image pipeline (reframe.py)
 
 Capture (1200x800 by default) → `reduce(2)` to 600x400 → brightness, then colour
-enhancement → dither against the 7-entry palette from `palette_blend()` (mix of
+enhancement → tone curve (`processing.tone_curve`, default
+`lift_shadows_strong`) → dither against the 7-entry palette from `palette_blend()` (mix of
 `SATURATED_PALETTE` and `DESATURATED_PALETTE` by `saturation`, default 0.6) →
 display. Original JPEGs go to `photos/`, dithered PNGs to `dithered_photos/`.
 With full-resolution originals, one exposure gives a 1944x1296 YUV main stream
 (encoded to JPEG in the background save thread) and a 1200x800 YUV lores stream
 that becomes the 600x400 display image.
+Screen methods: Floyd-Steinberg (Pillow, ~0.1 s) or Knoll (`dithering.py`,
+~0.3 s with Numba). After each save, a low-priority thread also writes
+Atkinson and Stucki versions to `dithered_photos/extras/` (~0.3 s each).
+They stay on the camera (not uploaded to Immich), the gallery can switch
+between them, deleting a photo deletes them, and photos taken since the
+feature first ran that missed theirs are caught up at the next start.
 Josh's settings: saturation 0.6, brightness 1.0, colour 1.2, sharpness 3.
 
 `tools/dither_compare.py` and `tools/effects_compare.py` reproduce this pipeline
