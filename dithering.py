@@ -230,6 +230,12 @@ def warm_up():
     return True
 
 
+def preload(pal):
+    """Build the colour lookup tables for this palette ahead of first use (~1 s)."""
+    _lut(pal, "lab")
+    _lut(pal, "rgb")
+
+
 # ---------------------------------------------------------------------------
 # Public entry points. image: RGB PIL image, already adjusted and curved.
 # pal: (7, 3) float32 palette. Each returns palette indices (h, w) uint8.

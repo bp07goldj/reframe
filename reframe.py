@@ -1691,6 +1691,9 @@ class DitherExtras:
             self._enabled = False
             self._queue = queue.Queue()
             return
+        np = _lazy_import_numpy()
+        saturation = self._get_processing_settings().get("saturation", 0.6)
+        dithering.preload(np.array(ImageProcessor.palette_blend(saturation), dtype=np.float32).reshape(-1, 3))
         logging.info(f"Dither extras ready ({time.monotonic() - start:.1f}s to load Numba)")
         try:
             os.makedirs(EXTRAS_PATH, exist_ok=True)
