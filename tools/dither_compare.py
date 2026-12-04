@@ -35,6 +35,7 @@ Usage (on your Mac):
     python3 dither_compare.py /some/folder --brightness 1.0 --colour 1.2 --saturation 0.6
     python3 dither_compare.py --lab         # run kernels 4-7 with Lab matching too
     python3 dither_compare.py --bayer 4     # match a camera set to Bayer 4 (2, 4 or 8)
+    python3 dither_compare.py --curves      # extra sheet: tone curves before dithering
 
 Output goes in a "comparisons" folder inside the photo folder.
 View the sheets at 100% zoom (Preview: View > Actual Size, or Cmd-0) - dither
@@ -302,6 +303,37 @@ def blue_noise(n=64, sigma=1.5, seed=7):
 
 
 # ---------------------------------------------------------------------------
+# Tone curves, applied after brightness/colour and just before dithering
+# ---------------------------------------------------------------------------
+def lift_shadows(x, s):
+    """Soft toe: raises dark tones most (by up to s at 1/3 brightness), so they
+    keep detail instead of dithering to solid black. Highlights barely move."""
+    return x + s * x * (1 - x) ** 2 / (4 / 27)
+
+
+def s_curve(x, s):
+    """Classic S-curve: darkens below mid-grey and brightens above it, by up to s."""
+    return x - s * np.sin(2 * np.pi * x)
+
+
+CURVES = [
+    ("No curve", None, 0.0),
+    ("Lift shadows, gentle", lift_shadows, 0.06),
+    ("Lift shadows, stronger", lift_shadows, 0.12),
+    ("S-curve, gentle", s_curve, 0.04),
+    ("S-curve, stronger", s_curve, 0.08),
+]
+
+
+def apply_curve(img, curve, strength):
+    if curve is None:
+        return img
+    x = np.arange(256) / 255.0
+    lut = np.clip(np.round(curve(x, strength) * 255), 0, 255).astype(np.uint8)
+    return img.point(list(lut) * 3)
+
+
+# ---------------------------------------------------------------------------
 # Running the comparison
 # ---------------------------------------------------------------------------
 def current_camera_fs(img, saturation):
@@ -360,6 +392,8 @@ def main():
                     help="Bayer size for the camera's ordered method (default 2)")
     ap.add_argument("--threshold-scale", type=float, default=1.0,
                     help="threshold scale for the camera's ordered method (default 1.0)")
+    ap.add_argument("--curves", action="store_true",
+                    help="also make a tone-curve sheet (FS, Atkinson, Stucki x 5 curves)")
     ap.add_argument("--lab", action="store_true",
                     help="also run kernels 4-7 with perceptual Lab matching")
     args = ap.parse_args()
@@ -414,6 +448,18 @@ def main():
             safe = "".join(ch if ch.isalnum() else "_" for ch in label).strip("_")
             im.save(each / f"{i:02d}_{safe}.png")
         contact_sheet(tiles, f"{p.name}   -   {settings}").save(out / f"{stem}_compare.png")
+        if args.curves:
+            curve_tiles = []
+            for method in ("Floyd-Steinberg (camera)", "Atkinson", "Stucki"):
+                for label, curve, strength in CURVES:
+                    adjusted = apply_curve(img, curve, strength)
+                    if method.startswith("Floyd"):
+                        dithered = current_camera_fs(adjusted, args.saturation)
+                    else:
+                        dithered = to_rgb(diffuse(adjusted, pal, method.lower()), pal)
+                    curve_tiles.append((f"{method}: {label}", dithered))
+            contact_sheet(curve_tiles, f"{p.name}   -   tone curves   -   {settings}",
+                          cols=len(CURVES)).save(out / f"{stem}_curves.png")
         print(f"  {p.name}: {time.time() - t0:.1f}s")
 
     print(f"\nDone. Open the *_compare.png sheets in {out} at 100% zoom (Cmd-0 in Preview).")
