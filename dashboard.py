@@ -1889,11 +1889,11 @@ async def dashboard():
                         <div>
                             <label class="setting-label" for="full-resolution-originals">original photos</label>
                             <select id="full-resolution-originals" class="setting-input">
-                                <option value="true">full resolution (10MP, no HDR)</option>
-                                <option value="false">small (1200x800, HDR)</option>
+                                <option value="true">full resolution (1944x1296)</option>
+                                <option value="false">small (1200x800)</option>
                             </select>
                         </div>
-                        <div class="setting-help">Full resolution keeps a 3888x2592 original of every photo; the screen image is unchanged. The camera's HDR mode only works at the small size. Takes effect the next time the camera starts.</div>
+                        <div class="setting-help">Full resolution keeps a 1944x1296 original of every photo, all the detail of the camera's HDR mode. The screen image is unchanged.</div>
                     </div>
                     <div class="setting-group">
                         <div>

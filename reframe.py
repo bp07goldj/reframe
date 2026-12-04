@@ -81,11 +81,10 @@ DIAGNOSTICS_PATH = os.path.join(RUNTIME_PATH, "diagnostics.json")
 LOG_PATH = os.path.join(RUNTIME_PATH, "reframe.log")
 HDR_HELPER_PATH = os.path.join(BASE_PATH, "scripts", "enable_hdr.sh")
 ORIGINAL_CAPTURE_EXTENSION = "jpg"
-# Full-resolution originals: the Camera Module 3's full sensor mode, cropped to
-# the same 3:2 framing as the display. HDR only works in the 2304x1296 binned
-# mode, so full-resolution originals run with HDR off.
-FULL_RES_SENSOR_SIZE = (4608, 2592)
-FULL_RES_CAPTURE_SIZE = (3888, 2592)
+# Full-resolution originals: all the detail of the Camera Module 3's HDR sensor
+# mode (2304x1296), cropped to the same 3:2 framing as the display. The sensor's
+# 12MP mode would need HDR off.
+FULL_RES_CAPTURE_SIZE = (1944, 1296)
 FULL_RES_JPEG_QUALITY = 90
 DISPLAY_IMAGE_WIDTH = 600
 DISPLAY_IMAGE_HEIGHT = 400
@@ -318,24 +317,14 @@ def _is_usable_lan_ip(ip_address):
     )
 
 
-def _full_res_originals_enabled(settings_path):
-    """Read camera.full_resolution_originals (default on) before the camera opens."""
-    try:
-        with open(settings_path, "r") as settings_file:
-            settings = json.load(settings_file)
-        return settings.get("camera", {}).get("full_resolution_originals", True) is not False
-    except (OSError, ValueError, AttributeError):
-        return True
-
-
-def _enable_camera_hdr(enabled=True):
-    """Set Camera Module 3 HDR after imports but before Picamera2 opens it."""
+def _enable_camera_hdr():
+    """Enable Camera Module 3 HDR after imports but before Picamera2 opens it."""
     if not os.path.isfile(HDR_HELPER_PATH):
         logging.warning("HDR helper not found at %s; continuing without HDR", HDR_HELPER_PATH)
         return
 
     try:
-        result = subprocess.run([HDR_HELPER_PATH, "1" if enabled else "0"], timeout=4, check=False)
+        result = subprocess.run([HDR_HELPER_PATH], timeout=4, check=False)
         if result.returncode != 0:
             logging.warning("HDR helper exited with status %s", result.returncode)
     except subprocess.TimeoutExpired:
@@ -482,12 +471,6 @@ class CameraManager:
         self.camera_model = str((getattr(self.picam2, "camera_properties", None) or {}).get("Model") or "unknown")
         self.last_activity_monotonic = time.monotonic()
         self._has_captured = False  # Track if we've taken at least one photo (for adaptive AF)
-        # Fixed for this run: HDR was set to match before the camera opened, so
-        # changing the setting takes effect the next time the service starts.
-        self.full_res_requested = (
-            self.settings.get("camera", {}).get("full_resolution_originals", True) is not False
-            and hasattr(self.picam2, "capture_request")
-        )
         self.full_res_active = False
         self.configure_camera()
 
@@ -632,7 +615,11 @@ class CameraManager:
             pass
 
         self.full_res_active = False
-        if self.full_res_requested and self._configure_full_res(camera_settings, resolution):
+        full_res_requested = (
+            camera_settings.get("full_resolution_originals", True) is not False
+            and hasattr(self.picam2, "capture_request")
+        )
+        if full_res_requested and self._configure_full_res(camera_settings, resolution):
             self.full_res_active = True
             self.picam2.start()
             return
@@ -674,13 +661,12 @@ class CameraManager:
         """Full-res YUV main stream for the original, lores stream for the display.
 
         Returns False (and the caller uses the normal setup) if the camera
-        cannot allocate full-resolution buffers, e.g. with too little CMA.
+        cannot provide both streams.
         """
         try:
             camera_config = self.picam2.create_still_configuration(
                 main={"size": FULL_RES_CAPTURE_SIZE, "format": "YUV420"},
                 lores={"size": (resolution["width"], resolution["height"]), "format": "YUV420"},
-                raw={"size": FULL_RES_SENSOR_SIZE},
             )
             camera_config["controls"] = {
                 "ExposureValue": camera_settings.get("exposure_value", 0),
@@ -2380,7 +2366,7 @@ def main():
     # Python/Picamera2 imports happen before this point, overlapping the cold
     # boot wait for the camera subdevice. HDR is still applied before the
     # Picamera2 constructor opens the camera.
-    _enable_camera_hdr(not _full_res_originals_enabled(startup_settings_path))
+    _enable_camera_hdr()
     try:
         camera_system = CameraSystem(eink_display=startup_display)
     except Exception as error:

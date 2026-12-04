@@ -180,10 +180,6 @@ ensure_exact_boot_config_line() {
 }
 
 ensure_exact_boot_config_line "dtoverlay=disable-bt"
-# Full-resolution originals need more camera (CMA) memory than the 64 MB default.
-if ! grep -q "^dtoverlay=cma" "$BOOT_CONFIG" 2>/dev/null; then
-    echo "dtoverlay=cma,cma-128" | sudo tee -a "$BOOT_CONFIG" > /dev/null
-fi
 ensure_boot_config_line "dtparam=audio" "dtparam=audio=off"
 ensure_boot_config_line "hdmi_blanking" "hdmi_blanking=2"
 ensure_boot_config_line "boot_delay" "boot_delay=0"
