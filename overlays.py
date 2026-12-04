@@ -50,7 +50,7 @@ def stamp_text(when):
 
 
 def _stamp_width(text):
-    widths = {" ": DIGIT_W // 2 + GAP, "'": STROKE + GAP}
+    widths = {" ": DIGIT_W + GAP, "'": STROKE + GAP}
     return sum(widths.get(ch, DIGIT_W + GAP) for ch in text) - GAP
 
 
@@ -65,7 +65,7 @@ def add_date_stamp(image, when, corner="bottom_right", colour="red"):
     y = MARGIN if corner.startswith("top") else h - MARGIN - DIGIT_H
     for ch in text:
         if ch == " ":
-            x += DIGIT_W // 2 + GAP
+            x += DIGIT_W + GAP
         elif ch == "'":
             draw.rectangle((x, y, x + STROKE - 1, y + 4), fill=fill)
             x += STROKE + GAP
