@@ -1952,7 +1952,7 @@ async def dashboard():
                                 <option value="knoll">knoll (blue noise)</option>
                             </select>
                         </div>
-                        <div class="setting-help">What the screen shows. Floyd–Steinberg is the default. Knoll gives an even, fine pattern with truer colours and takes about 0.3 s longer. Atkinson and Stucki versions of each new photo are also kept on the camera; switch between them in the gallery.</div>
+                        <div class="setting-help">What the screen shows. Floyd–Steinberg is the default. Knoll gives an even, fine pattern with truer colours and takes about 0.3 s longer. Atkinson, Stucki, vignette and glitch versions of each new photo are also kept on the camera; switch between them in the gallery.</div>
                     </div>
                     <div class="setting-group">
                         <div>
@@ -2324,7 +2324,7 @@ async def dashboard():
                 return `
                     <div class="photo-actions">
                         ${versions.map(([name, url]) => `
-                            <button class="action-btn btn-secondary" onclick="event.stopPropagation(); this.closest('.photo-card').querySelector('.photo-image').src = '${url}'">${name}</button>
+                            <button class="action-btn btn-secondary" onclick="event.stopPropagation(); this.closest('.photo-card').querySelector('.photo-image').src = '${url}'">${name.replace('_', ' ')}</button>
                         `).join('')}
                     </div>
                 `;

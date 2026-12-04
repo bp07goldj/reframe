@@ -77,9 +77,11 @@ if os.path.exists(libdir):
 BASE_PATH = os.path.dirname(os.path.realpath(__file__))
 SAVE_PATH = os.path.join(BASE_PATH, "photos")
 PROCESSED_PATH = os.path.join(BASE_PATH, "dithered_photos")
-# Atkinson and Stucki versions of each new photo (camera only, not backed up)
+# Atkinson, Stucki and effect versions of each new photo (camera only, not backed up)
 EXTRAS_PATH = os.path.join(PROCESSED_PATH, "extras")
 EXTRA_DITHERS = ("atkinson", "stucki")
+EXTRA_EFFECTS = ("vignette", "rgb_split", "pixel_sort", "strips")  # names in effects.EFFECTS
+EXTRAS = EXTRA_DITHERS + EXTRA_EFFECTS
 DEFAULT_TONE_CURVE = "lift_shadows_strong"  # matches dithering.DEFAULT_TONE_CURVE
 RUNTIME_PATH = os.path.join(BASE_PATH, ".runtime")
 DIAGNOSTICS_PATH = os.path.join(RUNTIME_PATH, "diagnostics.json")
@@ -1310,7 +1312,7 @@ class FileManager:
             has_dithered = os.path.exists(dithered_path)
 
             extras = {}
-            for kind in EXTRA_DITHERS:
+            for kind in EXTRAS:
                 extra_path = os.path.join(EXTRAS_PATH, f"{photo_id}_{kind}.png")
                 if os.path.exists(extra_path):
                     extras[kind] = extra_path
@@ -1368,7 +1370,7 @@ class FileManager:
         # Delete processed version (both png and legacy jpg)
         dithered_png = os.path.join(self.processed_path, f"{photo_id}_dithered.png")
         dithered_jpg = os.path.join(self.processed_path, f"{photo_id}_dithered.jpg")
-        extras = [os.path.join(EXTRAS_PATH, f"{photo_id}_{kind}.png") for kind in EXTRA_DITHERS]
+        extras = [os.path.join(EXTRAS_PATH, f"{photo_id}_{kind}.png") for kind in EXTRAS]
         for p in (dithered_png, dithered_jpg, *extras):
             if os.path.exists(p):
                 os.remove(p)
@@ -1656,11 +1658,13 @@ class EInkDisplay:
 
 
 class DitherExtras:
-    """Makes Atkinson and Stucki versions of each new photo in the background.
+    """Makes Atkinson, Stucki and effect versions of each new photo in the background.
 
     They are saved to dithered_photos/extras/ after the photo itself, in a
-    low-priority thread, so they never delay the shutter or the screen. They
-    need Numba (loaded about 15 s after start-up); without it none are made.
+    low-priority thread, so they never delay the shutter or the screen. The
+    effects (vignette and glitches) are applied before Floyd-Steinberg
+    dithering. Atkinson and Stucki need Numba (loaded about 15 s after
+    start-up); without it only the effects are made.
     Photos that missed their extras because the camera was switched off are
     caught up at the next start, but only photos taken since this feature
     first ran.
@@ -1669,6 +1673,7 @@ class DitherExtras:
     def __init__(self):
         self._queue = queue.Queue()
         self._enabled = False
+        self._kinds = EXTRA_EFFECTS
 
     def start(self, get_processing_settings, delay=10):
         self._get_processing_settings = get_processing_settings
@@ -1687,14 +1692,12 @@ class DitherExtras:
         time.sleep(delay)
         import dithering
         start = time.monotonic()
-        if not dithering.warm_up():
-            self._enabled = False
-            self._queue = queue.Queue()
-            return
-        np = _lazy_import_numpy()
-        saturation = self._get_processing_settings().get("saturation", 0.6)
-        dithering.preload(np.array(ImageProcessor.palette_blend(saturation), dtype=np.float32).reshape(-1, 3))
-        logging.info(f"Dither extras ready ({time.monotonic() - start:.1f}s to load Numba)")
+        if dithering.warm_up():
+            self._kinds = EXTRAS
+            np = _lazy_import_numpy()
+            saturation = self._get_processing_settings().get("saturation", 0.6)
+            dithering.preload(np.array(ImageProcessor.palette_blend(saturation), dtype=np.float32).reshape(-1, 3))
+            logging.info(f"Dither extras ready ({time.monotonic() - start:.1f}s to load Numba)")
         try:
             os.makedirs(EXTRAS_PATH, exist_ok=True)
             marker = os.path.join(EXTRAS_PATH, ".since")
@@ -1717,7 +1720,7 @@ class DitherExtras:
             # Older photos are skipped; very new ones are already queued.
             if mtime < since or time.time() - mtime < 60:
                 continue
-            if all(os.path.exists(os.path.join(EXTRAS_PATH, f"{photo_id}_{kind}.png")) for kind in EXTRA_DITHERS):
+            if all(os.path.exists(os.path.join(EXTRAS_PATH, f"{photo_id}_{kind}.png")) for kind in self._kinds):
                 continue
             original = os.path.join(SAVE_PATH, f"{photo_id}.{ORIGINAL_CAPTURE_EXTENSION}")
             try:
@@ -1730,8 +1733,9 @@ class DitherExtras:
 
     def _make(self, photo_id, image, processing_settings):
         import dithering
+        import effects
         np = _lazy_import_numpy()
-        todo = [kind for kind in EXTRA_DITHERS
+        todo = [kind for kind in self._kinds
                 if not os.path.exists(os.path.join(EXTRAS_PATH, f"{photo_id}_{kind}.png"))]
         # Skip photos deleted since they were taken.
         if not todo or not os.path.exists(os.path.join(PROCESSED_PATH, f"{photo_id}_dithered.png")):
@@ -1746,11 +1750,16 @@ class DitherExtras:
                 tone_curve=processing_settings.get("tone_curve", DEFAULT_TONE_CURVE),
             )
             pal = np.array(ImageProcessor.palette_blend(saturation), dtype=np.float32).reshape(-1, 3)
+            Image, _ = _lazy_import_pil()
             for kind in todo:
                 start = time.monotonic()
-                indices = dithering.error_diffusion(prepared, pal, kind)
+                if kind in EXTRA_DITHERS:
+                    output = ImageProcessor.indices_to_image(dithering.error_diffusion(prepared, pal, kind), saturation)
+                else:
+                    output = effects.apply(kind, prepared, photo_id).quantize(
+                        palette=ImageProcessor.palette_image(saturation), dither=Image.FLOYDSTEINBERG)
                 path = os.path.join(EXTRAS_PATH, f"{photo_id}_{kind}.png")
-                ImageProcessor.indices_to_image(indices, saturation).save(f"{path}.tmp", format="PNG")
+                output.save(f"{path}.tmp", format="PNG")
                 os.replace(f"{path}.tmp", path)
                 logging.info(f"Dither extra saved: {path} ({(time.monotonic() - start)*1000:.0f}ms)")
         except Exception as e:
