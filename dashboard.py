@@ -28,6 +28,7 @@ BASE_PATH = os.path.dirname(os.path.realpath(__file__))
 PHOTOS_PATH = os.path.join(BASE_PATH, "photos")
 DITHERED_PHOTOS_PATH = os.path.join(BASE_PATH, "dithered_photos")
 DITHER_EXTRAS_PATH = os.path.join(DITHERED_PHOTOS_PATH, "extras")
+EXTRA_VERSIONS = {"atkinson", "stucki", "vignette", "rgb_split", "pixel_sort", "strips"}  # reframe.EXTRAS
 # Same names as dithering.TONE_CURVES (not imported: that pulls in numpy).
 TONE_CURVES = {"none", "lift_shadows_gentle", "lift_shadows_strong", "s_curve_gentle", "s_curve_strong"}
 SETTINGS_PATH = os.path.join(BASE_PATH, "settings.json")
@@ -2311,9 +2312,9 @@ async def dashboard():
                 }
                 
                 grid.innerHTML = photos.map(photo => `
-                    <div class="photo-card" data-photo-id="${photo.id}">
+                    <div class="photo-card" data-photo-id="${photo.id}" data-version="${chosenVersion(photo)}">
                         <img 
-                            src="${photo.dithered_path || photo.original_path}" 
+                            src="${versionUrl(photo, chosenVersion(photo)) || photo.original_path}" 
                             alt="Photo ${photo.id}"
                             class="photo-image"
                         />
@@ -2327,7 +2328,7 @@ async def dashboard():
                                     original
                                 </a>
                                 ${photo.has_dithered ? `
-                                    <a href="/api/download/dithered/${encodeURIComponent(photo.dithered_path.split('/').pop())}" class="action-btn btn-secondary" download onclick="event.stopPropagation()">
+                                    <a href="${versionDownloadUrl(chosenVersion(photo), versionUrl(photo, chosenVersion(photo)))}" class="action-btn btn-secondary dithered-download" download onclick="event.stopPropagation()">
                                         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 48 48" style="margin-right: 5px;">
                                             <path fill="currentColor" d="M10 28h4v4h-4v-4Zm4 4h4v4h-4v-4Z"/>
                                             <path fill="currentColor" d="M14 32h4v4h-4v-4Zm4 4h4v4h-4v-4Zm20-8h-4v4h4v-4Zm-4 4h-4v4h4v-4Zm-4 4h-4v4h4v-4Zm-8 4h4v4h-4v-4Zm0-4h4v4h-4v-4Zm0-4h4v4h-4v-4Zm0-4h4v4h-4v-4Zm0-4h4v4h-4v-4Zm0-4h4v4h-4v-4Zm0-4h4v4h-4v-4Zm0-4h4v4h-4v-4Zm0-4h4v4h-4V8Zm0-4h4v4h-4V4Z"/>
@@ -2351,6 +2352,35 @@ async def dashboard():
                 setupPhotoCardHandlers();
             }
 
+            // Which version each gallery card shows (kept when the gallery refreshes).
+            // The card's download and display buttons follow it.
+            const selectedVersions = {};
+
+            function chosenVersion(photo) {
+                const name = selectedVersions[photo.id];
+                return name && (photo.extras || {})[name] ? name : 'standard';
+            }
+
+            function versionUrl(photo, name) {
+                return name === 'standard' ? photo.dithered_path : photo.extras[name];
+            }
+
+            function versionDownloadUrl(name, url) {
+                const file = encodeURIComponent((url || '').split('/').pop());
+                return name === 'standard' ? `/api/download/dithered/${file}` : `/api/download/extra/${file}`;
+            }
+
+            function selectVersion(button, name, url) {
+                const card = button.closest('.photo-card');
+                selectedVersions[card.dataset.photoId] = name;
+                card.dataset.version = name;
+                card.querySelector('.photo-image').src = url;
+                const download = card.querySelector('.dithered-download');
+                if (download) {
+                    download.href = versionDownloadUrl(name, url);
+                }
+            }
+
             function renderDitherSwitch(photo) {
                 const extras = photo.extras || {};
                 if (!photo.has_dithered || Object.keys(extras).length === 0) {
@@ -2360,7 +2390,7 @@ async def dashboard():
                 return `
                     <div class="photo-actions">
                         ${versions.map(([name, url]) => `
-                            <button class="action-btn btn-secondary" onclick="event.stopPropagation(); this.closest('.photo-card').querySelector('.photo-image').src = '${url}'">${name.replace('_', ' ')}</button>
+                            <button class="action-btn btn-secondary" onclick="event.stopPropagation(); selectVersion(this, '${name}', '${url}')">${name.replace('_', ' ')}</button>
                         `).join('')}
                     </div>
                 `;
@@ -2576,7 +2606,9 @@ async def dashboard():
             async function displayPhoto(photoId) {
                 try {
                     notifyUserActivity(); // Track display interaction
-                    const response = await fetch(`/api/display/${photoId}`, {
+                    const card = document.querySelector(`.photo-card[data-photo-id="${photoId}"]`);
+                    const version = (card && card.dataset.version) || 'standard';
+                    const response = await fetch(`/api/display/${photoId}?version=${encodeURIComponent(version)}`, {
                         method: 'POST'
                     });
                     
@@ -3634,10 +3666,20 @@ async def serve_dither_extra(filename: str):
 @app.get("/api/download/dithered/{filename}")
 async def download_dithered_photo(filename: str):
     """Download one dithered photo with optional on-demand 2x scaling."""
+    return await _download_dithered_file(DITHERED_PHOTOS_PATH, filename)
+
+
+@app.get("/api/download/extra/{filename}")
+async def download_dither_extra(filename: str):
+    """Download an Atkinson, Stucki or effect version, like a dithered photo."""
+    return await _download_dithered_file(DITHER_EXTRAS_PATH, filename)
+
+
+async def _download_dithered_file(folder: str, filename: str):
     if filename != os.path.basename(filename):
         raise HTTPException(status_code=400, detail="Invalid photo filename")
 
-    file_path = os.path.join(DITHERED_PHOTOS_PATH, filename)
+    file_path = os.path.join(folder, filename)
     if not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="Dithered photo not found")
 
@@ -3862,10 +3904,13 @@ async def clear_display():
         raise HTTPException(status_code=500, detail=f"Failed to clear display: {str(e)}")
 
 @app.post("/api/display/{photo_id}")
-async def display_photo_on_screen(photo_id: str):
-    """Display a specific photo on the e-ink screen."""
+async def display_photo_on_screen(photo_id: str, version: str = "standard"):
+    """Display a specific photo on the e-ink screen (optionally one of its extras)."""
     try:
-        result = await reframe_client.post(f"/display/{photo_id}")
+        path = f"/display/{photo_id}"
+        if version in EXTRA_VERSIONS:
+            path += f"?version={version}"
+        result = await reframe_client.post(path)
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

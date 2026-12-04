@@ -1566,8 +1566,11 @@ class EInkDisplay:
         self._display_thread = threading.Thread(target=_refresh, daemon=True)
         self._display_thread.start()
 
-    def display_photo_by_id(self, photo_id, file_manager, prefer_dithered=True):
-        """Display a photo by ID on the e-ink screen."""
+    def display_photo_by_id(self, photo_id, file_manager, prefer_dithered=True, extra=None):
+        """Display a photo by ID on the e-ink screen.
+
+        extra names one of the photo's extras (e.g. "pixel_sort") to show instead.
+        """
         try:
             photo_info = file_manager.get_photo_info(photo_id)
             if not photo_info:
@@ -1578,7 +1581,10 @@ class EInkDisplay:
                 }
 
             # Choose which version to display
-            if prefer_dithered and photo_info["has_dithered"]:
+            if extra and extra in photo_info.get("extras", {}):
+                image_path = photo_info["extras"][extra]
+                version = extra
+            elif prefer_dithered and photo_info["has_dithered"]:
                 image_path = photo_info["dithered_path"]
                 version = "dithered"
             else:
@@ -2135,9 +2141,9 @@ class CameraSystem:
                 full_res_request.release()
             busy_light.release()
 
-    def display_photo_api(self, photo_id):
+    def display_photo_api(self, photo_id, extra=None):
         """API-style photo display."""
-        return self.eink_display.display_photo_by_id(photo_id, self.file_manager)
+        return self.eink_display.display_photo_by_id(photo_id, self.file_manager, extra=extra)
 
     def reprocess_photo_api(self, photo_id, processing_settings=None):
         """API-style photo reprocessing."""
@@ -2234,14 +2240,14 @@ def _create_fastapi_routes():
         return result
 
     @app.post("/api/display/{photo_id}")
-    def api_display(photo_id: str):
+    def api_display(photo_id: str, version: Optional[str] = None):
         global camera_system
         if camera_system is None:
             raise HTTPException(status_code=503, detail="Camera system not initialized")
         try:
             with _operation_lock:
                 camera_system.update_activity()
-                result = camera_system.display_photo_api(photo_id)
+                result = camera_system.display_photo_api(photo_id, extra=version if version in EXTRAS else None)
             return result
         except Exception as e:
             logging.error(f"Error displaying photo {photo_id}: {e}")
