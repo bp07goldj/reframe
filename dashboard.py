@@ -218,6 +218,9 @@ def validate_settings(settings: Dict[str, Any]) -> None:
     boolean(display.get("fast_refresh", False), "display.fast_refresh")
     boolean(display.get("info_strip", True), "display.info_strip")
 
+    dial = section(settings, "dial", "dial")
+    boolean(dial.get("enabled", False), "dial.enabled")
+
     system = section(settings, "system", "system")
     integer(system.get("auto_refresh_interval"), "system.auto_refresh_interval", 5, 300)
     integer(system.get("auto_timeout_minutes"), "system.auto_timeout_minutes", 1, 60)
@@ -279,6 +282,9 @@ class SettingsManager:
                 "capture_on_startup": True,
                 "show_dashboard_qr_on_wifi_connect": True,
                 "camera_name": ""
+            },
+            "dial": {
+                "enabled": False
             },
             "exports": {
                 "upscale_dithered_2x": False
@@ -2078,6 +2084,16 @@ async def dashboard():
                     </div>
                     <div class="setting-group">
                         <div>
+                            <label class="setting-label" for="dial-enabled">dial</label>
+                            <select id="dial-enabled" class="setting-input">
+                                <option value="false">off</option>
+                                <option value="true">on</option>
+                            </select>
+                        </div>
+                        <div class="setting-help">For a Pimoroni RGB Encoder Breakout on I2C. Turning it picks a look for the next photo; the knob lights up in the look's colour and the look's name shows in the info strip.</div>
+                    </div>
+                    <div class="setting-group">
+                        <div>
                             <span class="setting-label">2× dithered downloads and uploads</span>
                             <select id="upscale-dithered-2x" class="setting-input">
                                 <option value="false">disabled</option>
@@ -2818,6 +2834,7 @@ async def dashboard():
                 // System settings
                 document.getElementById('fast-refresh').value = settings.display?.fast_refresh === true ? 'true' : 'false';
                 document.getElementById('info-strip').value = settings.display?.info_strip === false ? 'false' : 'true';
+                document.getElementById('dial-enabled').value = settings.dial?.enabled === true ? 'true' : 'false';
                 document.getElementById('camera-name').value = settings.system.camera_name || '';
                 document.getElementById('auto-refresh-interval').value = settings.system.auto_refresh_interval;
                 document.getElementById('auto-timeout-enabled').value = settings.system.auto_timeout_enabled ? 'true' : 'false';
@@ -2960,6 +2977,9 @@ async def dashboard():
                             fast_refresh: document.getElementById('fast-refresh').value === 'true',
                             info_strip: document.getElementById('info-strip').value === 'true'
                         },
+                        dial: {
+                            enabled: document.getElementById('dial-enabled').value === 'true'
+                        },
                         system: {
                             camera_name: document.getElementById('camera-name').value.trim(),
                             auto_refresh_interval: parseInt(document.getElementById('auto-refresh-interval').value),
@@ -3035,6 +3055,9 @@ async def dashboard():
                             display: {
                                 fast_refresh: false,
                                 info_strip: true
+                            },
+                            dial: {
+                                enabled: false
                             },
                             system: {
                                 camera_name: "",

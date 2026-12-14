@@ -6,3 +6,4 @@ uvicorn
 aiofiles
 httpx
 qrcode==7.4.2
+pimoroni-ioexpander==1.0.1

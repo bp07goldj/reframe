@@ -87,8 +87,9 @@ def _strip_font():
     return _font
 
 
-def add_info_strip(image, battery_level, charging, when):
-    """Return a copy with a white strip along the bottom: battery left, time right."""
+def add_info_strip(image, battery_level, charging, when, label=None):
+    """Return a copy with a white strip along the bottom: battery left, time right,
+    and the dial's look (label) in the middle when the dial is on."""
     out = image.copy()
     draw = ImageDraw.Draw(out)
     w, h = out.size
@@ -102,4 +103,6 @@ def add_info_strip(image, battery_level, charging, when):
     draw.text((8, y), battery, fill=RED if low else BLACK, font=font)
     taken = f"{when:%H:%M}"
     draw.text((w - 8 - draw.textlength(taken, font=font), y), taken, fill=BLACK, font=font)
+    if label:
+        draw.text(((w - draw.textlength(label, font=font)) / 2, y), label, fill=BLACK, font=font)
     return out

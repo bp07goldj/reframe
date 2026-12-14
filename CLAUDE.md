@@ -20,6 +20,11 @@ stops being true.
   PiSugar**, and reFrame reads it over I2C — so I2C problems look like a dead
   button. Short press (<2s) = capture; long press = power.
 - **USB-C charging breakout** without CC resistors: only USB-A-to-C cables charge it.
+- **Dial:** Pimoroni RGB Encoder Breakout (PIM522) on the same I2C bus 1 at
+  `0x0F`, wired to the PiSugar's extension header (SDA, SSCL, GND) and the Pi's
+  3.3 V (pin 1). INT is not wired, so it's polled. Clockwise counts up. Lives
+  in a reprinted, 5 mm deeper enclosure (25 mm standoffs); CAD in
+  `/Volumes/storage/Projects/CAD/src/reframe_dial/` on Josh's Mac.
 - Free GPIO for future controls: 5, 6, 12, 13, 16, 19, 20, 21, 26.
 
 ## Access
@@ -97,6 +102,13 @@ strip (`display.info_strip`; battery from the PiSugar server at
 127.0.0.1:8423, read every minute in the background). Both use local time; the
 Pi's time zone is Europe/London (set by setup.sh).
 Josh's settings: saturation 0.6, brightness 1.0, colour 1.2, sharpness 3.
+
+`dial.py` (setting `dial.enabled`, default off): turning the dial picks a look
+from `LOOKS` for the next photo. A look replaces some processing settings and
+can add to the exposure value (applied when the dial turns, never at capture).
+The knob LED shows the look's colour for 3 s after the last click; the look's
+name goes in the middle of the info strip and at the end of the PNG's EXIF
+description. The current look is kept in `.runtime/dial_look.json`.
 
 `tools/dither_compare.py` and `tools/effects_compare.py` reproduce this pipeline
 exactly for side-by-side testing on a Mac. Prototype image changes there first.

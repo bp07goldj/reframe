@@ -32,6 +32,9 @@
     "show_dashboard_qr_on_wifi_connect": true,
     "camera_name": ""
   },
+  "dial": {
+    "enabled": false
+  },
   "exports": {
     "upscale_dithered_2x": false
   },

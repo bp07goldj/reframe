@@ -479,6 +479,7 @@ class CameraManager:
         self.last_activity_monotonic = time.monotonic()
         self._has_captured = False  # Track if we've taken at least one photo (for adaptive AF)
         self.full_res_active = False
+        self.ev_offset = 0  # added by the dial's current look
         self.configure_camera()
 
     def load_settings(self):
@@ -519,6 +520,9 @@ class CameraManager:
                     "auto_timeout_enabled": True,
                     "capture_on_startup": True,
                     "show_dashboard_qr_on_wifi_connect": True
+                },
+                "dial": {
+                    "enabled": False
                 }
             }
 
@@ -544,7 +548,7 @@ class CameraManager:
         controls = {}
 
         if "exposure_value" in camera_settings:
-            controls["ExposureValue"] = camera_settings["exposure_value"]
+            controls["ExposureValue"] = camera_settings["exposure_value"] + self.ev_offset
         if "sharpness" in camera_settings:
             controls["Sharpness"] = camera_settings["sharpness"]
         if "autofocus_mode" in camera_settings:
@@ -557,6 +561,22 @@ class CameraManager:
                 logging.info(f"Applied {control_name}: {control_value}")
             except Exception as e:
                 logging.warning(f"Could not set {control_name}: {e}")
+
+    def effective_ev(self):
+        """The dashboard's exposure value plus the dial look's change."""
+        ev = self.settings.get("camera", {}).get("exposure_value", 0)
+        return (ev if isinstance(ev, (int, float)) else 0) + self.ev_offset
+
+    def set_ev_offset(self, offset):
+        """Called by the dial when the look changes, never during capture."""
+        if offset == self.ev_offset:
+            return
+        self.ev_offset = offset
+        try:
+            self.picam2.set_controls({"ExposureValue": self.effective_ev()})
+            logging.info("Exposure value: %s (dial %+g)", self.effective_ev(), offset)
+        except Exception as e:
+            logging.warning(f"Could not set ExposureValue: {e}")
 
     def capture_photo_with_metadata(self, file_path=None, fast_mode=False):
         """Capture a photo and return metadata like the dashboard API."""
@@ -641,7 +661,7 @@ class CameraManager:
 
         # Build controls dictionary from settings
         controls = {
-            "ExposureValue": camera_settings.get("exposure_value", 0),
+            "ExposureValue": camera_settings.get("exposure_value", 0) + self.ev_offset,
             "Sharpness": camera_settings.get("sharpness", 3)
         }
 
@@ -680,7 +700,7 @@ class CameraManager:
                 lores={"size": (resolution["width"], resolution["height"]), "format": "YUV420"},
             )
             camera_config["controls"] = {
-                "ExposureValue": camera_settings.get("exposure_value", 0),
+                "ExposureValue": camera_settings.get("exposure_value", 0) + self.ev_offset,
                 "Sharpness": camera_settings.get("sharpness", 3)
             }
             self.picam2.configure(camera_config)
@@ -769,7 +789,7 @@ class CameraManager:
         exp_us = frame_meta.get("ExposureTime")
         a_gain = frame_meta.get("AnalogueGain")
         d_gain = frame_meta.get("DigitalGain", 1.0)
-        ev = self.settings.get("camera", {}).get("exposure_value")
+        ev = self.effective_ev()
         gain = (a_gain * (d_gain if isinstance(d_gain, (int, float)) and d_gain > 0 else 1.0)) if isinstance(a_gain, (int, float)) and a_gain > 0 else None
 
         capture_metadata = {
@@ -1123,6 +1143,8 @@ class ImageProcessor:
             curve = processing_settings.get("tone_curve", DEFAULT_TONE_CURVE)
             name = "Knoll blue noise" if method in ("knoll", "ordered") else "Floyd-Steinberg"
             exif[0x010E] = f"{name} (sat {sat}, bright {bright}, color {color}, curve {curve})"
+            if processing_settings.get("look"):
+                exif[0x010E] += f", look {processing_settings['look']}"
 
         if exif_ifd:
             exif[0x8769] = exif_ifd
@@ -1819,6 +1841,7 @@ class DitherExtras:
 
 
 dither_extras = DitherExtras()
+dial_control = None  # dial.Dial, set up in main()
 
 
 class CameraSystem:
@@ -2007,6 +2030,7 @@ class CameraSystem:
             logging.info(f"Capturing photo to: {photo_path}")
 
             display_settings = self.camera_manager.settings.get("display", {})
+            look = dial_control.current_look() if dial_control else None
             if display_settings.get("auto_display", True):
                 # Hide first-use GPIO/SPI initialization behind capture and
                 # image processing instead of delaying the physical refresh.
@@ -2022,6 +2046,9 @@ class CameraSystem:
                 update_diagnostics("camera", activity="Photo captured successfully")
 
                 processing_settings = dict(self.camera_manager.settings.get("processing", {}))
+                if look:
+                    processing_settings.update(look["processing"])
+                    processing_settings["look"] = look["name"]
                 capture_metadata = result.pop("capture_metadata", None)
                 full_res_request = capture_metadata.pop("full_res_request", None) if capture_metadata else None
                 # The camera frame stays held until the full-res JPEG is encoded.
@@ -2035,7 +2062,8 @@ class CameraSystem:
                 if display_settings.get("info_strip", True):
                     import overlays
                     screen_overlay = lambda img: overlays.add_info_strip(
-                        img, battery_monitor.level, battery_monitor.charging, taken_local)
+                        img, battery_monitor.level, battery_monitor.charging, taken_local,
+                        look["name"] if look else None)
 
                 # Combined dither + buffer: produces display-ready buffer AND the dithered image
                 display_buffer, dithered_image = ImageProcessor.dither_to_display_buffer(
@@ -2417,7 +2445,7 @@ def _start_api_server_in_background(host: str = "127.0.0.1", port: int = 8077):
 
 
 def main():
-    global camera_system
+    global camera_system, dial_control
 
     busy_light.start()
     startup_settings_path = os.path.join(BASE_PATH, "settings.json")
@@ -2440,6 +2468,15 @@ def main():
     except OSError:
         pass
     logging.info("Camera system initialized")
+    import dial
+    dial_control = dial.Dial(
+        os.path.join(RUNTIME_PATH, "dial_look.json"),
+        lambda: camera_system.camera_manager.settings,
+        camera_system.camera_manager.set_ev_offset,
+        camera_system.update_activity,
+    )
+    # The saved look's exposure applies to the startup photo too.
+    camera_system.camera_manager.set_ev_offset(dial_control.current_ev())
     dither_extras.start(lambda: camera_system.camera_manager.settings.get("processing", {}))
     battery_monitor.start()
     capture_on_startup = camera_system.camera_manager.settings.get("system", {}).get("capture_on_startup", True)
@@ -2471,6 +2508,7 @@ def main():
         # reframe.service is Type=notify. Dashboard startup waits for this, but
         # does not wait for the e-ink panel's long physical refresh.
         _notify_systemd_ready(startup_status)
+    dial_control.start()
 
     # ═══════════════════════════════════════════════════════════════
     # HARDWARE: Button — PiSugar 3 via I2C
