@@ -31,6 +31,17 @@ LOOKS = (
     {"id": "punchy", "name": "Punchy", "led": (255, 0, 0),
      "processing": {"tone_curve": "s_curve_strong", "color_factor": 1.5}, "ev": 0},
     {"id": "bright", "name": "Bright +1", "led": (255, 160, 0), "processing": {}, "ev": 1},
+    # Atkinson error diffusion: cleaner, sparser dots. Floyd-Steinberg until
+    # Numba has loaded (15-25 s after power-on).
+    {"id": "crisp", "name": "Crisp", "led": (0, 255, 255),
+     "processing": {"dithering_method": "atkinson", "tone_curve": "s_curve_gentle"}, "ev": 0},
+    {"id": "bw", "name": "Black and white", "led": (40, 40, 40),
+     "processing": {"tone_curve": "s_curve_strong", "mono": True, "inks": ["black", "white"]}, "ev": 0},
+    {"id": "warm_negative", "name": "Warm negative", "led": (255, 60, 0),
+     "processing": {"color_factor": 1.0, "grade": {"gains": (1.12, 1.02, 0.82), "lift": 26}}, "ev": 0},
+    {"id": "slide", "name": "Slide film", "led": (255, 0, 160),
+     "processing": {"color_factor": 1.5, "tone_curve": "s_curve_strong",
+                    "grade": {"gains": (0.98, 1.0, 1.04), "black": 12}}, "ev": 0},
 )
 
 

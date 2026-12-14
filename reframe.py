@@ -838,8 +838,10 @@ class ImageProcessor:
         return palette
 
     @staticmethod
-    def prepare_for_dither(image, brightness_factor=1.1, color_factor=1.4, tone_curve="none"):
-        """Brightness, colour and tone curve: the RGB image every dither method starts from."""
+    def prepare_for_dither(image, brightness_factor=1.1, color_factor=1.4, tone_curve="none",
+                           grade=None, mono=False):
+        """Brightness, colour and tone curve: the RGB image every dither method starts from.
+        grade (a dithering.apply_grade() dict) and mono come from the dial's looks."""
         _, ImageEnhance = _lazy_import_pil()
         import dithering
 
@@ -847,13 +849,33 @@ class ImageProcessor:
             image = image.convert("RGB")
         image = ImageEnhance.Brightness(image).enhance(brightness_factor)
         image = ImageEnhance.Color(image).enhance(color_factor)
-        return dithering.apply_tone_curve(image, tone_curve)
+        image = dithering.apply_tone_curve(image, tone_curve)
+        if grade:
+            image = dithering.apply_grade(image, **grade)
+        if mono:
+            image = image.convert("L").convert("RGB")
+        return image
+
+    # Dither palette index of each ink, for looks that use only some of them.
+    INK_INDICES = {"black": 0, "white": 1, "yellow": 2, "red": 3, "blue": 5, "green": 6}
 
     @staticmethod
-    def palette_image(saturation):
+    def ink_palette(saturation, inks=None):
+        """palette_blend(), with inks not in `inks` replaced by black so the
+        indices (and the panel mapping) stay the same."""
+        palette = ImageProcessor.palette_blend(saturation)
+        if inks:
+            keep = {ImageProcessor.INK_INDICES[ink] for ink in inks}
+            for i in range(len(palette) // 3):
+                if i not in keep:
+                    palette[i * 3:i * 3 + 3] = palette[0:3]
+        return palette
+
+    @staticmethod
+    def palette_image(saturation, inks=None):
         """A palette-mode PIL image holding the blended dither palette."""
         Image, _ = _lazy_import_pil()
-        palette = ImageProcessor.palette_blend(saturation)
+        palette = ImageProcessor.ink_palette(saturation, inks)
         palette_image = Image.new("P", (1, 1))
         palette_image.putpalette(palette + [0, 0, 0] * (256 - len(palette) // 3))
         return palette_image
@@ -869,32 +891,49 @@ class ImageProcessor:
     @staticmethod
     def apply_dithering(image, saturation=0.6, brightness_factor=1.1, color_factor=1.4,
                        dithering_method="floyd_steinberg", bayer_size=4, threshold_scale=1.0,
-                       tone_curve="none"):
+                       tone_curve="none", grade=None, mono=False, inks=None):
         """Applies brightness, color enhancement, tone curve and dithering.
 
         bayer_size and threshold_scale are no longer used; "ordered" (the old
-        Bayer method) now means Knoll pattern dithering.
+        Bayer method) now means Knoll pattern dithering. "atkinson" (the dial's
+        Crisp look) needs Numba and falls back to Floyd-Steinberg until it has
+        loaded, so the shutter never waits for it. grade, mono and inks come
+        from the dial's looks.
         """
         Image, _ = _lazy_import_pil()
-        image = ImageProcessor.prepare_for_dither(image, brightness_factor, color_factor, tone_curve)
+        image = ImageProcessor.prepare_for_dither(image, brightness_factor, color_factor, tone_curve,
+                                                  grade, mono)
+
+        if dithering_method == "atkinson":
+            import dithering
+            if dithering.numba_ready.is_set():
+                np = _lazy_import_numpy()
+                start_time = time.monotonic()
+                pal = np.array(ImageProcessor.ink_palette(saturation, inks), dtype=np.float32).reshape(-1, 3)
+                output_image = ImageProcessor.indices_to_image(
+                    dithering.error_diffusion(image, pal, "atkinson"), saturation)
+                logging.info(f"Atkinson dithering completed in {(time.monotonic() - start_time)*1000:.0f}ms")
+                return output_image
+            logging.info("Atkinson needs Numba, still loading: using Floyd-Steinberg")
 
         if dithering_method in ("knoll", "ordered"):
             np = _lazy_import_numpy()
             import dithering
             start_time = time.monotonic()
-            pal = np.array(ImageProcessor.palette_blend(saturation), dtype=np.float32).reshape(-1, 3)
+            pal = np.array(ImageProcessor.ink_palette(saturation, inks), dtype=np.float32).reshape(-1, 3)
             output_image = ImageProcessor.indices_to_image(dithering.knoll(image, pal), saturation)
             logging.info(f"Knoll dithering completed in {(time.monotonic() - start_time)*1000:.0f}ms "
                          f"(numba={dithering.numba_ready.is_set()})")
             return output_image
 
         # Default Floyd-Steinberg dithering
-        return image.quantize(palette=ImageProcessor.palette_image(saturation), dither=Image.FLOYDSTEINBERG)
+        return image.quantize(palette=ImageProcessor.palette_image(saturation, inks), dither=Image.FLOYDSTEINBERG)
 
     @staticmethod
     def dither_to_display_buffer(image, saturation=0.6, brightness_factor=1.1, color_factor=1.4,
                                   dithering_method="floyd_steinberg", bayer_size=4, threshold_scale=1.0,
-                                  tone_curve="none", screen_overlay=None):
+                                  tone_curve="none", screen_overlay=None, grade=None, mono=False,
+                                  inks=None):
         """Dither an image and produce the packed display buffer in one step.
 
         Returns a tuple of (display_buffer, dithered_pil_image):
@@ -928,7 +967,8 @@ class ImageProcessor:
         # Step 1: run the normal dithering to get the palette image
         dithered_image = ImageProcessor.apply_dithering(
             image, saturation, brightness_factor, color_factor,
-            dithering_method, bayer_size, threshold_scale, tone_curve
+            dithering_method, bayer_size, threshold_scale, tone_curve,
+            grade, mono, inks
         )
 
         dither_time = time.monotonic()
@@ -1141,7 +1181,8 @@ class ImageProcessor:
             bright = processing_settings.get("brightness_factor", 1.1)
             color = processing_settings.get("color_factor", 1.4)
             curve = processing_settings.get("tone_curve", DEFAULT_TONE_CURVE)
-            name = "Knoll blue noise" if method in ("knoll", "ordered") else "Floyd-Steinberg"
+            name = {"knoll": "Knoll blue noise", "ordered": "Knoll blue noise",
+                    "atkinson": "Atkinson"}.get(method, "Floyd-Steinberg")
             exif[0x010E] = f"{name} (sat {sat}, bright {bright}, color {color}, curve {curve})"
             if processing_settings.get("look"):
                 exif[0x010E] += f", look {processing_settings['look']}"
@@ -2075,7 +2116,10 @@ class CameraSystem:
                     bayer_size=processing_settings.get("bayer_size", 4),
                     threshold_scale=processing_settings.get("threshold_scale", 1.0),
                     tone_curve=processing_settings.get("tone_curve", DEFAULT_TONE_CURVE),
-                    screen_overlay=screen_overlay
+                    screen_overlay=screen_overlay,
+                    grade=processing_settings.get("grade"),
+                    mono=processing_settings.get("mono", False),
+                    inks=processing_settings.get("inks"),
                 )
 
                 process_time = time.monotonic()

@@ -63,6 +63,22 @@ def apply_tone_curve(image, name):
     return image.point(list(lut) * 3)
 
 
+def apply_grade(image, gains=(1, 1, 1), lift=0, black=0):
+    """Colour grade for the dial's film looks, as one lookup table per channel:
+    multiply each channel by its gain, crush everything below `black` to black,
+    then raise black to `lift` (all on a 0-255 scale)."""
+    x = np.arange(256, dtype=np.float32)
+    lut = []
+    for gain in gains:
+        y = x * gain
+        if black:
+            y = (y - black) * 255.0 / (255 - black)
+        if lift:
+            y = lift + y * (255 - lift) / 255.0
+        lut += list(np.clip(np.round(y), 0, 255).astype(np.uint8))
+    return image.point(lut)
+
+
 # ---------------------------------------------------------------------------
 # Palette lookup tables
 # ---------------------------------------------------------------------------

@@ -109,6 +109,13 @@ can add to the exposure value (applied when the dial turns, never at capture).
 The knob LED shows the look's colour for 3 s after the last click; the look's
 name goes in the middle of the info strip and at the end of the PNG's EXIF
 description. The current look is kept in `.runtime/dial_look.json`.
+Looks can also set `grade` (`dithering.apply_grade()`: channel gains, black
+lift or crush), `mono` (greyscale before dithering), `inks` (dither with only
+some inks; the others are replaced by black in the palette so the panel
+mapping is unchanged) and `dithering_method: atkinson` (falls back to
+Floyd-Steinberg until Numba has loaded). Looks: Standard, Punchy, Bright +1,
+Crisp, Black and white, Warm negative, Slide film. Saved extras (Atkinson,
+Stucki, effects) ignore grade/mono/inks.
 
 `tools/dither_compare.py` and `tools/effects_compare.py` reproduce this pipeline
 exactly for side-by-side testing on a Mac. Prototype image changes there first.
