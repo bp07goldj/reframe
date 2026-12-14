@@ -42,6 +42,10 @@ LOOKS = (
     {"id": "slide", "name": "Slide film", "led": (255, 0, 160),
      "processing": {"color_factor": 1.5, "tone_curve": "s_curve_strong",
                     "grade": {"gains": (0.98, 1.0, 1.04), "black": 12}}, "ev": 0},
+    # The effects the camera already saves as extras (effects.py).
+    {"id": "vignette", "name": "Vignette", "led": (0, 255, 0), "processing": {"effect": "vignette"}, "ev": 0},
+    {"id": "rgb_split", "name": "RGB split", "led": (0, 0, 255), "processing": {"effect": "rgb_split"}, "ev": 0},
+    {"id": "pixel_sort", "name": "Pixel sort", "led": (0, 90, 255), "processing": {"effect": "pixel_sort"}, "ev": 0},
 )
 
 

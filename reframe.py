@@ -839,9 +839,10 @@ class ImageProcessor:
 
     @staticmethod
     def prepare_for_dither(image, brightness_factor=1.1, color_factor=1.4, tone_curve="none",
-                           grade=None, mono=False):
+                           grade=None, mono=False, effect=None):
         """Brightness, colour and tone curve: the RGB image every dither method starts from.
-        grade (a dithering.apply_grade() dict) and mono come from the dial's looks."""
+        grade (a dithering.apply_grade() dict), effect (a name in effects.EFFECTS)
+        and mono come from the dial's looks."""
         _, ImageEnhance = _lazy_import_pil()
         import dithering
 
@@ -852,6 +853,9 @@ class ImageProcessor:
         image = dithering.apply_tone_curve(image, tone_curve)
         if grade:
             image = dithering.apply_grade(image, **grade)
+        if effect:
+            import effects
+            image = effects.apply(effect, image, "dial")
         if mono:
             image = image.convert("L").convert("RGB")
         return image
@@ -891,7 +895,7 @@ class ImageProcessor:
     @staticmethod
     def apply_dithering(image, saturation=0.6, brightness_factor=1.1, color_factor=1.4,
                        dithering_method="floyd_steinberg", bayer_size=4, threshold_scale=1.0,
-                       tone_curve="none", grade=None, mono=False, inks=None):
+                       tone_curve="none", grade=None, mono=False, inks=None, effect=None):
         """Applies brightness, color enhancement, tone curve and dithering.
 
         bayer_size and threshold_scale are no longer used; "ordered" (the old
@@ -902,7 +906,7 @@ class ImageProcessor:
         """
         Image, _ = _lazy_import_pil()
         image = ImageProcessor.prepare_for_dither(image, brightness_factor, color_factor, tone_curve,
-                                                  grade, mono)
+                                                  grade, mono, effect)
 
         if dithering_method == "atkinson":
             import dithering
@@ -933,7 +937,7 @@ class ImageProcessor:
     def dither_to_display_buffer(image, saturation=0.6, brightness_factor=1.1, color_factor=1.4,
                                   dithering_method="floyd_steinberg", bayer_size=4, threshold_scale=1.0,
                                   tone_curve="none", screen_overlay=None, grade=None, mono=False,
-                                  inks=None):
+                                  inks=None, effect=None):
         """Dither an image and produce the packed display buffer in one step.
 
         Returns a tuple of (display_buffer, dithered_pil_image):
@@ -968,7 +972,7 @@ class ImageProcessor:
         dithered_image = ImageProcessor.apply_dithering(
             image, saturation, brightness_factor, color_factor,
             dithering_method, bayer_size, threshold_scale, tone_curve,
-            grade, mono, inks
+            grade, mono, inks, effect
         )
 
         dither_time = time.monotonic()
@@ -2120,6 +2124,7 @@ class CameraSystem:
                     grade=processing_settings.get("grade"),
                     mono=processing_settings.get("mono", False),
                     inks=processing_settings.get("inks"),
+                    effect=processing_settings.get("effect"),
                 )
 
                 process_time = time.monotonic()
