@@ -855,7 +855,8 @@ class ImageProcessor:
             image = dithering.apply_grade(image, **grade)
         if effect:
             import effects
-            image = effects.apply(effect, image, "dial")
+            # A new pattern for every photo.
+            image = effects.apply(effect, image, f"dial-{time.time_ns()}")
         if mono:
             image = image.convert("L").convert("RGB")
         return image

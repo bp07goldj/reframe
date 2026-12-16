@@ -116,7 +116,8 @@ some inks; the others are replaced by black in the palette so the panel
 mapping is unchanged) and `dithering_method: atkinson` (falls back to
 Floyd-Steinberg until Numba has loaded). Looks: Standard, Punchy, Bright +1,
 Crisp, Black and white, Warm negative, Slide film, Vignette, RGB split,
-Pixel sort. Saved extras (Atkinson,
+Pixel sort, Melting, Matrix (these two are dial only, with a new random pattern
+for every photo). Saved extras (Atkinson,
 Stucki, effects) ignore grade/mono/inks.
 
 `tools/dither_compare.py` and `tools/effects_compare.py` reproduce this pipeline
