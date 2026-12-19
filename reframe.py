@@ -1962,6 +1962,7 @@ class LookPreviews:
         Image, _ = _lazy_import_pil()
         start = time.monotonic()
         with Image.open(original) as img:
+            img.draft("RGB", DISPLAY_IMAGE_SIZE)  # decode a JPEG at half size: plenty for 600x400
             image = ImageProcessor.resize_image(img.convert("RGB"))
         output = ImageProcessor.apply_dithering(
             image,
