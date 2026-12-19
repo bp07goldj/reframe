@@ -84,6 +84,11 @@ EXTRA_EFFECTS = ("vignette", "rgb_split", "pixel_sort", "strips")  # names in ef
 EXTRAS = EXTRA_DITHERS + EXTRA_EFFECTS
 DEFAULT_TONE_CURVE = "lift_shadows_strong"  # matches dithering.DEFAULT_TONE_CURVE
 RUNTIME_PATH = os.path.join(BASE_PATH, ".runtime")
+LOOK_PREVIEWS_PATH = os.path.join(RUNTIME_PATH, "look_previews")
+LOOK_PREVIEWS_KEPT = 120  # oldest previews are deleted beyond this
+UPLOAD_MAX_BYTES = 15 * 1024 * 1024
+UPLOAD_MAX_PIXELS = 50_000_000
+UPLOAD_SIZE = (1200, 800)  # same as a normal capture's lores stream
 DIAGNOSTICS_PATH = os.path.join(RUNTIME_PATH, "diagnostics.json")
 LOG_PATH = os.path.join(RUNTIME_PATH, "reframe.log")
 HDR_HELPER_PATH = os.path.join(BASE_PATH, "scripts", "enable_hdr.sh")
@@ -839,10 +844,11 @@ class ImageProcessor:
 
     @staticmethod
     def prepare_for_dither(image, brightness_factor=1.1, color_factor=1.4, tone_curve="none",
-                           grade=None, mono=False, effect=None):
+                           grade=None, mono=False, effect=None, seed=None):
         """Brightness, colour and tone curve: the RGB image every dither method starts from.
         grade (a dithering.apply_grade() dict), effect (a name in effects.EFFECTS)
-        and mono come from the dial's looks."""
+        and mono come from the dial's looks. seed fixes an effect's random
+        pattern (the dashboard's look previews); without it each photo differs."""
         _, ImageEnhance = _lazy_import_pil()
         import dithering
 
@@ -856,7 +862,7 @@ class ImageProcessor:
         if effect:
             import effects
             # A new pattern for every photo.
-            image = effects.apply(effect, image, f"dial-{time.time_ns()}")
+            image = effects.apply(effect, image, seed or f"dial-{time.time_ns()}")
         if mono:
             image = image.convert("L").convert("RGB")
         return image
@@ -896,7 +902,7 @@ class ImageProcessor:
     @staticmethod
     def apply_dithering(image, saturation=0.6, brightness_factor=1.1, color_factor=1.4,
                        dithering_method="floyd_steinberg", bayer_size=4, threshold_scale=1.0,
-                       tone_curve="none", grade=None, mono=False, inks=None, effect=None):
+                       tone_curve="none", grade=None, mono=False, inks=None, effect=None, seed=None):
         """Applies brightness, color enhancement, tone curve and dithering.
 
         bayer_size and threshold_scale are no longer used; "ordered" (the old
@@ -907,7 +913,7 @@ class ImageProcessor:
         """
         Image, _ = _lazy_import_pil()
         image = ImageProcessor.prepare_for_dither(image, brightness_factor, color_factor, tone_curve,
-                                                  grade, mono, effect)
+                                                  grade, mono, effect, seed)
 
         if dithering_method == "atkinson":
             import dithering
@@ -1452,7 +1458,8 @@ class FileManager:
         dithered_png = os.path.join(self.processed_path, f"{photo_id}_dithered.png")
         dithered_jpg = os.path.join(self.processed_path, f"{photo_id}_dithered.jpg")
         extras = [os.path.join(EXTRAS_PATH, f"{photo_id}_{kind}.png") for kind in EXTRAS]
-        for p in (dithered_png, dithered_jpg, *extras):
+        previews = look_previews.files_for(photo_id)
+        for p in (dithered_png, dithered_jpg, *extras, *previews):
             if os.path.exists(p):
                 os.remove(p)
                 deleted_files.append(p)
@@ -1890,6 +1897,132 @@ dither_extras = DitherExtras()
 dial_control = None  # dial.Dial, set up in main()
 
 
+class LookPreviews:
+    """Renders a saved photo in any dial look, for the dashboard.
+
+    Made from the original on request, one at a time in a low-priority
+    thread and outside _operation_lock, so they never hold up the shutter.
+    Effects use the photo id as their seed, so a preview looks the same each
+    time. Results are kept in .runtime/look_previews/ (named after the
+    settings used, so changing settings makes new ones), oldest deleted first.
+    Exposure can't be changed after the fact, so Bright +1 is approximated
+    by brightening the image.
+    """
+
+    def __init__(self):
+        import concurrent.futures
+        self._worker = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="look-previews", initializer=self._lower_priority)
+
+    @staticmethod
+    def _lower_priority():
+        try:
+            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+        except (AttributeError, OSError):
+            pass
+
+    @staticmethod
+    def files_for(photo_id):
+        try:
+            return [os.path.join(LOOK_PREVIEWS_PATH, name) for name in os.listdir(LOOK_PREVIEWS_PATH)
+                    if name.startswith(f"{photo_id}_")]
+        except OSError:
+            return []
+
+    @staticmethod
+    def settings_for(look, processing_settings):
+        settings = dict(processing_settings)
+        settings.update(look["processing"])
+        if look.get("ev"):
+            # Roughly what one stop more exposure does to a gamma-encoded image.
+            settings["brightness_factor"] = settings.get("brightness_factor", 1.1) * 2 ** (look["ev"] / 2.2)
+        return settings
+
+    def render(self, photo_id, look, processing_settings, timeout=90):
+        """Path of a PNG of photo_id in `look`, rendering it if needed."""
+        import hashlib
+        import dithering
+        settings = self.settings_for(look, processing_settings)
+        key = hashlib.sha1(json.dumps(settings, sort_keys=True, default=str).encode()).hexdigest()[:10]
+        path = os.path.join(LOOK_PREVIEWS_PATH, f"{photo_id}_{look['id']}_{key}.png")
+        if os.path.exists(path):
+            os.utime(path)
+            return path
+        # Atkinson falls back to Floyd-Steinberg until Numba loads: don't keep that one.
+        keep = settings.get("dithering_method") != "atkinson" or dithering.numba_ready.is_set()
+        return self._worker.submit(self._make, photo_id, settings, path, keep).result(timeout=timeout)
+
+    def _make(self, photo_id, settings, path, keep):
+        if os.path.exists(path):
+            return path
+        original = next((os.path.join(SAVE_PATH, f"{photo_id}.{ext}") for ext in ("jpg", "jpeg", "png")
+                         if os.path.exists(os.path.join(SAVE_PATH, f"{photo_id}.{ext}"))), None)
+        if original is None:
+            raise FileNotFoundError(photo_id)
+        Image, _ = _lazy_import_pil()
+        start = time.monotonic()
+        with Image.open(original) as img:
+            image = ImageProcessor.resize_image(img.convert("RGB"))
+        output = ImageProcessor.apply_dithering(
+            image,
+            saturation=settings.get("saturation", 0.6),
+            brightness_factor=settings.get("brightness_factor", 1.1),
+            color_factor=settings.get("color_factor", 1.4),
+            dithering_method=settings.get("dithering_method", "floyd_steinberg"),
+            tone_curve=settings.get("tone_curve", DEFAULT_TONE_CURVE),
+            grade=settings.get("grade"),
+            mono=settings.get("mono", False),
+            inks=settings.get("inks"),
+            effect=settings.get("effect"),
+            seed=photo_id,
+        )
+        os.makedirs(LOOK_PREVIEWS_PATH, exist_ok=True)
+        if not keep:
+            path = os.path.join(LOOK_PREVIEWS_PATH, f".unkept_{os.path.basename(path)}")
+        output.save(f"{path}.tmp", format="PNG")
+        os.replace(f"{path}.tmp", path)
+        logging.info(f"Look preview saved: {path} ({(time.monotonic() - start)*1000:.0f}ms)")
+        self._prune()
+        return path
+
+    @staticmethod
+    def _prune():
+        try:
+            names = [os.path.join(LOOK_PREVIEWS_PATH, n) for n in os.listdir(LOOK_PREVIEWS_PATH)
+                     if n.endswith(".png")]
+            names.sort(key=os.path.getmtime)
+            for old in names[:-LOOK_PREVIEWS_KEPT]:
+                os.remove(old)
+        except OSError as e:
+            logging.warning(f"Could not tidy look previews: {e}")
+
+
+look_previews = LookPreviews()
+
+
+def prepare_uploaded_picture(data):
+    """Check an uploaded picture and make it 1200x800: rotated as the phone
+    shows it, then cropped from the centre to fill 3:2 landscape."""
+    from io import BytesIO
+    from PIL import ImageOps
+    Image, _ = _lazy_import_pil()
+    if not data:
+        raise ValueError("No picture was sent")
+    if len(data) > UPLOAD_MAX_BYTES:
+        raise ValueError("That picture is too large (15 MB at most)")
+    try:
+        img = Image.open(BytesIO(data))
+        if img.width * img.height > UPLOAD_MAX_PIXELS:
+            raise ValueError("That picture has too many pixels")
+        img = ImageOps.exif_transpose(img).convert("RGB")
+    except ValueError:
+        raise
+    except Exception:
+        raise ValueError("That file isn't a picture the camera can read")
+    resampling = getattr(Image, "Resampling", Image)
+    return ImageOps.fit(img, UPLOAD_SIZE, method=resampling.LANCZOS)
+
+
 class CameraSystem:
     """Complete camera system that implements dashboard-like functionality."""
 
@@ -2223,6 +2356,62 @@ class CameraSystem:
         """API-style photo display."""
         return self.eink_display.display_photo_by_id(photo_id, self.file_manager, extra=extra)
 
+    def upload_picture_api(self, data, bold=False):
+        """Save a picture sent from the dashboard as a new photo, then show it.
+
+        It becomes a numbered photo like any other (original JPEG, dithered
+        PNG and extras), so the gallery, deleting and Immich treat it the same.
+        bold dithers it with no tone curve, which keeps solid blacks (for
+        drawings such as anime). Called outside _operation_lock; only sending
+        it to the screen takes the lock, and that is skipped if the screen is
+        busy. The picture is saved either way.
+        """
+        image = prepare_uploaded_picture(data)
+        busy_light.acquire()
+        try:
+            photo_path = self.file_manager.get_new_file_path(SAVE_PATH, ORIGINAL_CAPTURE_EXTENSION)
+            photo_id = os.path.splitext(os.path.basename(photo_path))[0]
+            processing_settings = dict(self.camera_manager.settings.get("processing", {}))
+            if bold:
+                processing_settings["tone_curve"] = "none"
+            processing_settings["look"] = "Uploaded"
+            metadata = {"captured_at": datetime.now(timezone.utc)}
+            image.save(photo_path, format="JPEG", quality=FULL_RES_JPEG_QUALITY,
+                       exif=ImageProcessor.build_exif_bytes(capture_metadata=metadata))
+            resized_image = ImageProcessor.resize_image(image)
+            display_buffer, dithered_image = ImageProcessor.dither_to_display_buffer(
+                resized_image,
+                saturation=processing_settings.get("saturation", 0.6),
+                brightness_factor=processing_settings.get("brightness_factor", 1.1),
+                color_factor=processing_settings.get("color_factor", 1.4),
+                dithering_method=processing_settings.get("dithering_method", "floyd_steinberg"),
+                tone_curve=processing_settings.get("tone_curve", DEFAULT_TONE_CURVE),
+            )
+            dithered_path = os.path.join(PROCESSED_PATH, f"{photo_id}_dithered.png")
+            dithered_image.save(dithered_path, format="PNG", exif=ImageProcessor.build_exif_bytes(
+                capture_metadata=metadata, processing_settings=processing_settings))
+            dither_extras.add(photo_id, resized_image, processing_settings)
+            logging.info(f"Uploaded picture saved as photo {photo_id}")
+        finally:
+            busy_light.release()
+
+        shown = False
+        # Don't wait: a photo or a refresh in progress means the screen is busy.
+        if not self.eink_display.is_busy() and _operation_lock.acquire(blocking=False):
+            try:
+                self.update_activity()
+                self.eink_display.display_buffer_async(display_buffer)
+                shown = True
+            finally:
+                _operation_lock.release()
+        return {
+            "success": True,
+            "photo_id": photo_id,
+            "shown": shown,
+            "message": "Picture saved and sent to the screen" if shown
+                       else "Picture saved; the screen was busy, so it isn't showing yet",
+        }
+
     def reprocess_photo_api(self, photo_id, processing_settings=None):
         """API-style photo reprocessing."""
         if processing_settings is None:
@@ -2305,6 +2494,24 @@ def _create_fastapi_routes():
         return None
 
     app = FastAPI(title="Reframe Hardware API")
+    from fastapi.responses import FileResponse
+    import dial
+
+    def find_look(look_id):
+        look = next((look for look in dial.LOOKS if look["id"] == look_id), None)
+        if look is None:
+            raise HTTPException(status_code=404, detail="No such look")
+        return look
+
+    def render_look(photo_id, look_id):
+        if not photo_id.isdigit():
+            raise HTTPException(status_code=404, detail="Photo not found")
+        look = find_look(look_id)
+        try:
+            return look_previews.render(photo_id, look, camera_system.camera_manager.settings.get("processing", {}))
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Photo not found")
+
     @app.post("/api/capture")
     def api_capture():
         global camera_system
@@ -2322,6 +2529,18 @@ def _create_fastapi_routes():
         global camera_system
         if camera_system is None:
             raise HTTPException(status_code=503, detail="Camera system not initialized")
+        if version and version.startswith("look:"):
+            # Rendered before taking the lock, so the shutter isn't held up.
+            path = render_look(photo_id, version[len("look:"):])
+            Image, _ = _lazy_import_pil()
+            with _operation_lock:
+                camera_system.update_activity()
+                with Image.open(path) as image:
+                    healthy = camera_system.eink_display.display_image(image)
+            if not healthy:
+                return {"success": False, "message": "Display did not respond to refresh"}
+            return {"success": True, "photo_id": photo_id, "version_displayed": version,
+                    "message": f"Photo {photo_id} displayed successfully"}
         try:
             with _operation_lock:
                 camera_system.update_activity()
@@ -2372,6 +2591,51 @@ def _create_fastapi_routes():
         except Exception as e:
             logging.warning(f"Error getting photo info for {photo_id}: {e}")
             raise HTTPException(status_code=404, detail="Photo not found or being processed")
+
+    @app.get("/api/photos/{photo_id}/looks/{look_id}")
+    def api_photo_look(photo_id: str, look_id: str):
+        """The photo in one of the dial's looks (see LookPreviews)."""
+        if camera_system is None:
+            raise HTTPException(status_code=503, detail="Camera system not initialized")
+        return FileResponse(render_look(photo_id, look_id), media_type="image/png")
+
+    @app.get("/api/looks")
+    def api_looks():
+        """The dial's looks and the one picked for the next photo."""
+        if camera_system is None:
+            raise HTTPException(status_code=503, detail="Camera system not initialized")
+        current = dial_control.current_look() if dial_control else None
+        return {
+            "enabled": current is not None,
+            "current": current["id"] if current else None,
+            "looks": [{"id": look["id"], "name": look["name"], "ev": look["ev"],
+                       "led": "#%02x%02x%02x" % tuple(look["led"])} for look in dial.LOOKS],
+        }
+
+    @app.post("/api/looks/{look_id}")
+    def api_choose_look(look_id: str):
+        """Pick the look for the next photo from the dashboard, as turning the dial does."""
+        if camera_system is None or dial_control is None:
+            raise HTTPException(status_code=503, detail="Camera system not initialized")
+        look = find_look(look_id)
+        if not dial_control.enabled():
+            raise HTTPException(status_code=409, detail="The dial is switched off in settings")
+        dial_control.choose(look_id)
+        camera_system.update_activity()
+        return {"success": True, "current": look["id"], "message": f"{look['name']}, from the next photo"}
+
+    @app.post("/api/upload")
+    async def api_upload(request: Request, bold: bool = False):
+        """Save a picture sent from the dashboard (the raw file as the body)."""
+        if camera_system is None:
+            raise HTTPException(status_code=503, detail="Camera system not initialized")
+        data = await request.body()
+        import asyncio
+        try:
+            # Off the event loop, and outside _operation_lock until it reaches the screen.
+            return await asyncio.to_thread(camera_system.upload_picture_api, data, bold)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
     @app.delete("/api/photos/{photo_id}")
     def api_delete_photo(photo_id: str):

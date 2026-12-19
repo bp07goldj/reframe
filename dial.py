@@ -8,6 +8,7 @@ knob's LED shows the look's colour while turning and for LED_ON_SECONDS after
 the last click, then goes dark. The look is kept in .runtime/dial_look.json so
 it survives a restart. Nothing here runs unless settings dial.enabled is true,
 and nothing here is on the shutter path: capture only reads current_look().
+The dashboard can also pick the look (choose()); the last one picked wins.
 """
 import json
 import logging
@@ -61,6 +62,7 @@ class Dial:
         self._index = self._load_index()
         self._ioe = None
         self._enabled = False
+        self._chosen = False  # a look picked on the dashboard, for the LED
 
     def enabled(self):
         return self._get_settings().get("dial", {}).get("enabled") is True
@@ -72,6 +74,15 @@ class Dial:
     def current_ev(self):
         look = self.current_look()
         return look["ev"] if look else 0
+
+    def choose(self, look_id):
+        """Pick a look from the dashboard. The last one picked wins, whether by
+        dial or dashboard. Only the dial thread talks to the knob, so it
+        lights the LED."""
+        self._index = next(i for i, look in enumerate(LOOKS) if look["id"] == look_id)
+        self._set_ev_offset(LOOKS[self._index]["ev"])
+        self._save_index()
+        self._chosen = True
 
     def start(self):
         threading.Thread(target=self._run, daemon=True, name="dial").start()
@@ -134,6 +145,10 @@ class Dial:
                     logging.info("Dial connected")
                     error_logged = False
 
+                if self._chosen:
+                    self._chosen = False
+                    last_turn = time.monotonic()
+                    self._led(LOOKS[self._index]["led"])
                 count = self._ioe.read_rotary_encoder(1)
                 if count != last_count:
                     self._index = (self._index + count - last_count) % len(LOOKS)
