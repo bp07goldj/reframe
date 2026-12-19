@@ -1121,8 +1121,19 @@ async def start_immich_backup():
     """Run automatic Immich backups in the background of the dashboard."""
     asyncio.create_task(immich_extension.backup_loop())
 
+NEW_PAGE_PATH = os.path.join(BASE_PATH, "dashboard.html")
+UPLOAD_MAX_BYTES = 15 * 1024 * 1024  # reframe.UPLOAD_MAX_BYTES
+
+
 @app.get("/", response_class=HTMLResponse)
+async def phone_dashboard():
+    """The dashboard, laid out for phones first (dashboard.html)."""
+    return FileResponse(NEW_PAGE_PATH, media_type="text/html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/old", response_class=HTMLResponse)
 async def dashboard():
+    """The previous dashboard, kept for a while after the switch."""
     """Serve the main dashboard interface."""
     html_content = """
     <!DOCTYPE html>
@@ -3654,9 +3665,102 @@ async def get_photo_info(photo_id: str):
         if photo.get("dithered_path"):
             photo["dithered_path"] = f"/dithered/{_bn(photo['dithered_path'])}"
         photo["extras"] = {kind: f"/dithered/extras/{_bn(path)}" for kind, path in (photo.get("extras") or {}).items()}
+        photo["look"] = read_look_name(photo_id)
         return photo
     except Exception as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+def read_look_name(photo_id: str) -> Optional[str]:
+    """The dial look a photo was taken with, from its dithered PNG's EXIF
+    description (", look Punchy"), or None if it wasn't recorded."""
+    path = os.path.join(DITHERED_PHOTOS_PATH, f"{os.path.basename(photo_id)}_dithered.png")
+    try:
+        with Image.open(path) as image:
+            description = str(image.getexif().get(0x010E, ""))
+    except Exception:
+        return None
+    marker = ", look "
+    return description.rsplit(marker, 1)[1].strip() if marker in description else None
+
+
+@app.delete("/api/photos/{photo_id}")
+async def delete_photo(photo_id: str):
+    """Delete one photo and every version of it."""
+    try:
+        result = await reframe_client.delete(f"/photos/{photo_id}")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Could not delete photo: {e}")
+    if not result.get("success"):
+        raise HTTPException(status_code=404, detail=result.get("error") or "Photo not found")
+    return result
+
+
+@app.get("/api/photos/{photo_id}/looks/{look_id}")
+async def photo_in_look(photo_id: str, look_id: str, download: bool = False):
+    """A saved photo in one of the dial's looks, rendered by the camera."""
+    url = f"{reframe_client.base_url}/photos/{photo_id}/looks/{look_id}"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(100.0)) as client:
+            resp = await client.get(url)
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Hardware service unavailable: {e}")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail="Could not make that look")
+    headers = {"Cache-Control": "private, max-age=60"}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{photo_id}_{look_id}.png"'
+    return Response(content=resp.content, media_type="image/png", headers=headers)
+
+
+@app.get("/api/looks")
+async def list_looks():
+    """The dial's looks and the one picked for the next photo."""
+    try:
+        return await reframe_client.get("/looks")
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Hardware service unavailable: {e}")
+
+
+@app.post("/api/looks/{look_id}")
+async def choose_look(look_id: str):
+    """Pick the look for the next photo, as turning the dial does."""
+    try:
+        return await reframe_client.post(f"/looks/{look_id}")
+    except httpx.HTTPStatusError as e:
+        detail = "Could not pick that look"
+        try:
+            detail = e.response.json().get("detail", detail)
+        except Exception:
+            pass
+        raise HTTPException(status_code=e.response.status_code, detail=detail)
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Hardware service unavailable: {e}")
+
+
+@app.post("/api/upload")
+async def upload_picture(request: Request, bold: bool = False):
+    """Save a picture from the phone as a new photo and show it on the camera.
+    The page sends the file itself as the body (no form parsing needed)."""
+    if int(request.headers.get("content-length") or 0) > UPLOAD_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="That picture is too large (15 MB at most)")
+    data = await request.body()
+    if len(data) > UPLOAD_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="That picture is too large (15 MB at most)")
+    url = f"{reframe_client.base_url}/upload"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0)) as client:
+            resp = await client.post(url, params={"bold": str(bold).lower()}, content=data,
+                                     headers={"Content-Type": "application/octet-stream"})
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Hardware service unavailable: {e}")
+    try:
+        body = resp.json()
+    except Exception:
+        body = {}
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail=body.get("detail") or "Upload failed")
+    return body
 
 @app.get("/photos/{filename}")
 async def serve_original_photo(filename: str):
@@ -3931,7 +4035,8 @@ async def display_photo_on_screen(photo_id: str, version: str = "standard"):
     """Display a specific photo on the e-ink screen (optionally one of its extras)."""
     try:
         path = f"/display/{photo_id}"
-        if version in EXTRA_VERSIONS:
+        # A saved extra, or "look:<id>" for one of the dial's looks.
+        if version in EXTRA_VERSIONS or version.startswith("look:"):
             path += f"?version={version}"
         result = await reframe_client.post(path)
         return result

@@ -32,6 +32,12 @@ stops being true.
 - SSH: `ssh cam@reframe.local` (key authentication from Josh's Mac; the
   password is not kept in this repo).
 - Dashboard: `http://reframe.local:8000` (takes ~4 minutes after boot to come up).
+  The page is `dashboard.html` (phone-first: gallery, photo page, bottom bar
+  with look/shutter/battery, settings in six sections). The previous page is
+  still inside `dashboard.py` at `/old`; remove it once the new one has proved
+  itself. `dashboard.py` serves files and proxies to the hardware API in
+  `reframe.py` (127.0.0.1:8077). The page only refreshes while it's on screen,
+  because asking for photos keeps the camera awake.
 - PiSugar web page: `http://reframe.local:8421`.
 - Code on the Pi: `~/reframe`, running as the `reframe` systemd service
   (plus `reframe-dashboard` and `reframe-dashboard-proxy`).
@@ -119,6 +125,17 @@ Crisp, Black and white, Warm negative, Slide film, Vignette, RGB split,
 Pixel sort, Melting, Matrix (these two are dial only, with a new random pattern
 for every photo). Saved extras (Atkinson,
 Stucki, effects) ignore grade/mono/inks.
+
+The dashboard can show any saved photo in any look (`LookPreviews` in
+`reframe.py`): rendered from the original on request, one at a time in a
+low-priority thread outside `_operation_lock`, with the photo id as the
+effect seed, cached in `.runtime/look_previews/` (newest 120 kept, deleted
+with the photo). Bright +1 is approximated by brightening. It can also pick
+the look for the next photo (`Dial.choose()`; last one picked wins; only the
+dial thread touches the knob) and **upload a picture** (`/api/upload`, raw
+file as the body): cropped to fill 1200x800 and saved as a normal numbered
+photo with look "Uploaded"; "bold" means `tone_curve: none`. It's sent to the
+screen only if the screen is free, and saved either way.
 
 `tools/dither_compare.py` and `tools/effects_compare.py` reproduce this pipeline
 exactly for side-by-side testing on a Mac. Prototype image changes there first.

@@ -1,0 +1,682 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>reframe</title>
+<style>
+:root { --paper:#F5F1F0; --ink:#181818; --soft:#5f5b59; --line:#242424; --red:#a3262a; --bar:76px; }
+* { box-sizing:border-box; margin:0; padding:0; }
+html { -webkit-text-size-adjust:100%; }
+body { font-family:serif; font-size:17px; line-height:1.4; background:var(--paper); color:var(--ink);
+  padding-bottom:calc(var(--bar) + env(safe-area-inset-bottom) + 24px); }
+button, input, select { font:inherit; color:inherit; border-radius:0; }
+button, .btn { min-height:46px; padding:8px 16px; background:none; border:1px solid var(--ink); cursor:pointer;
+  display:inline-flex; align-items:center; justify-content:center; text-decoration:none; color:var(--ink); touch-action:manipulation; }
+button.solid { background:var(--ink); color:var(--paper); }
+button.plain { border:0; padding:8px 0; }
+button:disabled { opacity:.45; cursor:default; }
+button.danger { color:var(--red); border-color:var(--red); }
+button.danger.solid { background:var(--red); color:#fff; }
+:focus-visible { outline:3px solid #004cff; outline-offset:2px; }
+h1, h2, h3 { font-size:1rem; font-weight:normal; }
+img { display:block; width:100%; height:auto; background:#ddd; }
+.wrap { max-width:1100px; margin:0 auto; padding:0 16px; }
+header { display:flex; align-items:center; justify-content:space-between; min-height:60px; gap:12px; }
+header .meta { color:var(--soft); }
+header small.meta { display:block; font-size:.85rem; line-height:1.2; }
+header .end { display:flex; gap:8px; }
+.sq { display:inline-block; width:11px; height:11px; background:var(--ink); margin-right:7px; }
+.sq.issue { background:var(--red); }
+.empty { padding:40px 0; color:var(--soft); }
+
+/* gallery */
+.day { margin:22px 0 8px; color:var(--soft); }
+.grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.grid a { border:1px dotted var(--line); display:block; aspect-ratio:3/2; overflow:hidden; }
+.grid a img { aspect-ratio:3/2; object-fit:cover; }
+.grid a.first { grid-column:1 / -1; }
+.more { margin-top:18px; }
+
+/* photo page */
+.frame { border:1px dotted var(--line); touch-action:pan-y; position:relative; }
+.frame img { aspect-ratio:3/2; object-fit:contain; }
+.frame .wait { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(245,241,240,.75); }
+.nav { display:flex; gap:8px; align-items:center; }
+.tabs { display:grid; grid-template-columns:1fr 1fr; margin:12px 0; }
+.tabs button + button { border-left:0; }
+.tabs button[aria-pressed=true], .chips button[aria-pressed=true], .choice button[aria-pressed=true] { background:var(--ink); color:var(--paper); }
+.chips { display:flex; gap:8px; overflow-x:auto; padding:4px 16px 8px; margin:0 -16px 8px; scrollbar-width:none; }
+.chips button { flex:none; padding:8px 14px; gap:8px; }
+.chips .led { width:14px; height:14px; }
+.chips [aria-pressed=true] .led { border-color:var(--paper); }
+.sub { color:var(--soft); font-size:.92rem; }
+.wide { width:100%; }
+.two { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:10px; }
+dl { margin:24px 0; border-top:1px dotted var(--line); }
+dl div { display:flex; justify-content:space-between; gap:16px; padding:11px 0; border-bottom:1px dotted var(--line); }
+dt { color:var(--soft); }
+dd { text-align:right; overflow-wrap:anywhere; }
+
+/* bottom bar */
+.bar { position:fixed; left:0; right:0; bottom:0; background:var(--paper); border-top:1px solid var(--ink); z-index:5;
+  padding-bottom:env(safe-area-inset-bottom); }
+.bar .wrap { height:var(--bar); display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:12px; }
+.lookbtn { border:0; padding:4px 0; justify-content:flex-start; text-align:left; gap:10px; min-width:0; line-height:1.2; }
+.lookbtn small, .batt small { display:block; color:var(--soft); font-size:.82rem; }
+.led { width:20px; height:20px; border:1px solid var(--ink); border-radius:50%; flex:none; }
+.shutter { width:58px; height:58px; min-height:0; padding:0; border-radius:50%; border:2px solid var(--ink); }
+.shutter span { width:44px; height:44px; border-radius:50%; background:var(--ink); }
+.shutter:active:not(:disabled) span { background:var(--soft); }
+.batt { text-align:right; line-height:1.2; }
+.batt.low { color:var(--red); }
+
+/* notices replace the pop-ups */
+.note { position:fixed; left:0; right:0; bottom:calc(var(--bar) + env(safe-area-inset-bottom)); background:var(--ink); color:var(--paper); z-index:4; }
+.note .wrap { padding-top:12px; padding-bottom:12px; }
+.note i { position:absolute; left:0; bottom:0; height:4px; background:#e2d82a; width:0; }
+[hidden] { display:none !important; }
+
+/* sheets */
+dialog { border:0; background:var(--paper); color:var(--ink); width:100%; max-width:620px; max-height:88dvh; margin:auto auto 0;
+  padding:0 16px calc(20px + env(safe-area-inset-bottom)); overflow:auto; }
+dialog::backdrop { background:rgba(24,24,24,.6); }
+dialog .top { position:sticky; top:0; background:var(--paper); display:flex; justify-content:space-between; align-items:center; min-height:60px; z-index:1; }
+dialog p { margin-bottom:12px; }
+.looks { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.looks button { display:block; padding:0; text-align:left; border:1px dotted var(--line); }
+.looks button img { aspect-ratio:3/2; object-fit:cover; }
+.looks button[aria-pressed=true] { border:1px solid var(--ink); outline:2px solid var(--ink); }
+.looks span { display:flex; align-items:center; gap:8px; padding:9px 10px; }
+.looks .led { width:14px; height:14px; }
+.choice { display:grid; grid-template-columns:1fr 1fr; margin:12px 0; }
+.choice button + button { border-left:0; }
+#up-preview { margin:12px 0; border:1px dotted var(--line); aspect-ratio:3/2; width:100%; display:block; background:#ddd; }
+pre { white-space:pre-wrap; font-size:.8rem; font-family:monospace; padding:12px 0; overflow-wrap:anywhere; }
+
+/* settings */
+.list a { display:block; padding:14px 0; border-bottom:1px dotted var(--line); color:inherit; text-decoration:none; }
+.list a small, .help { display:block; color:var(--soft); font-size:.92rem; }
+.narrow { max-width:620px; margin:0 auto; }
+.field { padding:16px 0; border-bottom:1px dotted var(--line); }
+.field label { display:block; margin-bottom:6px; }
+.field input, .field select { width:100%; min-height:46px; padding:8px 12px; border:1px solid var(--ink); background:#fff; }
+.field .help { margin-top:6px; }
+.field.sw { display:grid; grid-template-columns:1fr auto; align-items:center; column-gap:16px; }
+.field.sw label { margin:0; }
+.field.sw .help { grid-column:1 / -1; }
+.field .forget { margin-top:8px; padding:4px 0; min-height:0; border:0; text-decoration:underline; }
+.switch { width:74px; padding:0; }
+.switch[aria-checked=true] { background:var(--ink); color:var(--paper); }
+.acts { display:grid; gap:10px; margin-top:18px; }
+.savebar .wrap { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+
+@media (min-width:760px) {
+  .grid { grid-template-columns:repeat(3, 1fr); }
+  .grid a.first { grid-column:span 1; }
+  .photo { display:grid; grid-template-columns:3fr 2fr; gap:28px; align-items:start; }
+  .tabs { margin-top:0; }
+  .chips { flex-wrap:wrap; margin:0 0 8px; padding:4px 0 8px; }
+  .looks { grid-template-columns:repeat(3, 1fr); }
+  dialog { margin:auto; }
+}
+</style>
+</head>
+<body>
+<main id="view" class="wrap"></main>
+
+<div id="note" class="note" role="status" hidden><div class="wrap" id="note-text"></div><i id="note-fill"></i></div>
+<div id="bar" class="bar"><div class="wrap">
+  <div><button class="lookbtn" id="lookbtn" hidden><span class="led" id="led"></span><span><small>look</small><span id="lookname"></span></span></button></div>
+  <button class="shutter" id="shutter" aria-label="take a photo"><span></span></button>
+  <div class="batt" id="batt"><small>battery</small><span id="batt-level">--</span></div>
+</div></div>
+<div id="savebar" class="bar savebar" hidden><div class="wrap">
+  <button id="undo">undo</button><button class="solid" id="save">save changes</button>
+</div></div>
+
+<dialog id="looks" aria-labelledby="looks-title">
+  <div class="top"><h2 id="looks-title">look for the next photo</h2><button class="plain" data-close>close</button></div>
+  <div class="looks" id="looklist"></div>
+</dialog>
+<dialog id="ask" aria-labelledby="ask-title">
+  <div class="top"><h2 id="ask-title"></h2></div>
+  <p id="ask-text"></p>
+  <div class="two"><button data-close>cancel</button><button class="danger solid" id="ask-yes"></button></div>
+</dialog>
+<dialog id="upload" aria-labelledby="up-title">
+  <div class="top"><h2 id="up-title">upload a picture</h2><button class="plain" data-close>close</button></div>
+  <p class="sub">It's saved as a new photo and shown on the camera. Pictures are cropped from the middle to fill the screen.</p>
+  <input type="file" id="up-file" accept="image/*" class="wide">
+  <canvas id="up-preview" width="1200" height="800" hidden></canvas>
+  <div class="choice" role="group" aria-label="style">
+    <button data-bold="1" aria-pressed="true">bold</button><button data-bold="0" aria-pressed="false">normal</button>
+  </div>
+  <p class="sub" id="up-help">Bold keeps solid blacks, best for drawings and anime. Normal is how photos are processed.</p>
+  <button class="solid wide" id="up-send" disabled>send to camera</button>
+</dialog>
+<dialog id="logs" aria-labelledby="logs-title">
+  <div class="top"><h2 id="logs-title">camera logs</h2><button class="plain" data-close>close</button></div>
+  <pre id="logs-text"></pre>
+</dialog>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id), view = $("view");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const base = p => (p || "").split("/").pop();
+// Looks the camera already saves as extras: use those files instead of rendering.
+const SAVED_LOOKS = ["vignette", "rgb_split", "pixel_sort"];
+const OTHERS = ["atkinson", "stucki", "strips"];
+
+let photos = [], pages = {page: 0, has_next: false}, loaded = false;
+let settings = null, looks = {enabled: false, current: null, looks: []}, actions = [];
+let showOriginal = false, version = {}, details = {}, last = "", lastScroll = 0, busy = false, noteTimer, refreshTimer;
+
+async function api(path, options = {}) {
+  const r = await fetch(path, {cache: "no-store", ...options});
+  let body = null;
+  try { body = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error((body && (body.detail || body.message)) || `the camera said ${r.status}`);
+  return body;
+}
+function note(text, ms = 3500) {
+  clearTimeout(noteTimer); $("note-text").textContent = text; $("note-fill").style.width = 0; $("note").hidden = false;
+  if (ms) noteTimer = setTimeout(() => { if (!busy) $("note").hidden = true; }, ms);
+}
+function ask(title, text, yes, then) {
+  $("ask-title").textContent = title; $("ask-text").textContent = text; $("ask-yes").textContent = yes;
+  $("ask-yes").onclick = () => { $("ask").close(); then(); }; $("ask").showModal();
+}
+let lastPing = 0;
+function ping() { // keeps the camera awake while someone is using the page
+  if (Date.now() - lastPing > 30000) { lastPing = Date.now(); fetch("/api/timeout/reset", {method: "POST"}).catch(() => {}); }
+}
+
+// Waits for the screen: the request returns when the refresh is done (or, for
+// the shutter, as it starts), so the bar is an estimate of the refresh time.
+function refreshSeconds() { return settings && settings.display && settings.display.fast_refresh ? 11 : 21; }
+async function onScreen(what, request, waits) {
+  if (busy) return null;
+  busy = true; setBusy();
+  const total = refreshSeconds(), start = Date.now();
+  let done = false;
+  (function tick() {
+    if (done) return;
+    const s = (Date.now() - start) / 1000;
+    note(s < total ? `${what}, about ${Math.ceil(total - s)} seconds left` : `${what}, nearly done`, 0);
+    $("note-fill").style.width = Math.min(s / total, 1) * 100 + "%";
+    setTimeout(tick, 250);
+  })();
+  try {
+    const result = await request();
+    if (result && result.success === false) throw new Error(result.message || "the camera couldn't do that");
+    // The shutter and uploads return as the screen starts drawing (unless it was busy).
+    if (!waits && !(result && result.shown === false)) await new Promise(r => setTimeout(r, total * 1000));
+    done = true; busy = false; setBusy(); note("done, it's on the camera");
+    return result;
+  } catch (e) {
+    done = true; busy = false; setBusy(); note(e.message, 6000);
+    return null;
+  }
+}
+function setBusy() { $("shutter").disabled = busy; const b = $("show"); if (b) b.disabled = busy; const u = $("up-send"); if (u && busy) u.disabled = true; }
+
+// ---- data ----
+async function loadPhotos(more) {
+  try {
+    const page = more ? pages.page + 1 : 1;
+    const data = await api(`/api/photos?limit=100&page=${page}`);
+    const got = data.photos || [];
+    if (more) { photos = photos.concat(got.filter(p => !photos.some(q => q.id === p.id))); pages = data.pagination; }
+    else if (pages.page > 1 && got.length) {
+      // A refresh with older pages loaded: keep them (ids are zero-padded, so they sort as text).
+      const oldest = got[got.length - 1].id; photos = got.concat(photos.filter(p => p.id < oldest));
+    } else { photos = got; pages = data.pagination; }
+    loaded = true;
+  } catch (e) { if (!loaded) note("can't reach the camera yet: " + e.message, 6000); }
+}
+async function loadLooks() {
+  try { looks = await api("/api/looks"); } catch (e) { looks = {enabled: false, current: null, looks: []}; }
+  drawLook();
+}
+async function loadSettings() { try { settings = await api("/api/settings"); } catch (e) {} }
+async function loadActions() { try { actions = (await api("/api/extensions/actions")).actions || []; } catch (e) { actions = []; } }
+async function loadHealth() {
+  try {
+    const h = await api("/api/health");
+    const el = $("health"); if (el) { el.textContent = h.headline; $("health-sq").classList.toggle("issue", !h.system_online); }
+    showBattery(h.battery);
+    return h;
+  } catch (e) { return null; }
+}
+function showBattery(level) {
+  $("batt-level").textContent = level == null ? "--" : level + "%";
+  $("batt").classList.toggle("low", level != null && level <= 10);
+}
+
+// ---- formatting ----
+function dayOf(p) {
+  const d = new Date(p.created_at * 1000), today = new Date(), y = new Date(); y.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return "today";
+  if (d.toDateString() === y.toDateString()) return "yesterday";
+  return d.toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long",
+    year: d.getFullYear() === today.getFullYear() ? undefined : "numeric"}).toLowerCase();
+}
+const timeOf = p => new Date(p.created_at * 1000).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"});
+const sizeOf = b => b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.round(b / 1024) + " KB";
+const lookBy = (key, value) => looks.looks.find(l => l[key] === value);
+
+// ---- look for the next photo ----
+function drawLook() {
+  const l = lookBy("id", looks.current);
+  $("lookbtn").hidden = !looks.enabled || !l;
+  if (!l) return;
+  $("lookname").textContent = l.name; $("led").style.background = l.led;
+}
+function openLooks() {
+  const newest = photos[0];
+  $("looklist").innerHTML = looks.looks.map(l => `<button data-look="${esc(l.id)}" aria-pressed="${l.id === looks.current}">
+    ${newest ? `<img alt="" width="600" height="400" data-src="${esc(lookSrc(newest, "look:" + l.id))}">` : ""}
+    <span><b class="led" style="background:${esc(l.led)}"></b>${esc(l.name)}</span></button>`).join("");
+  $("looks").showModal();
+  // One at a time, so the camera isn't asked for twelve renders at once.
+  const imgs = [...$("looklist").querySelectorAll("img[data-src]")];
+  (function next() {
+    const img = imgs.shift(); if (!img || !$("looks").open) return;
+    img.onload = img.onerror = next; img.src = img.dataset.src;
+  })();
+}
+async function chooseLook(id) {
+  try {
+    const r = await api(`/api/looks/${encodeURIComponent(id)}`, {method: "POST"});
+    looks.current = r.current; drawLook(); $("looks").close(); note(r.message); ping();
+  } catch (e) { note(e.message, 6000); }
+}
+
+// ---- gallery ----
+function gallery() {
+  let day = "", html = `<header><div><h1>reframe</h1><small class="meta"><span class="sq" id="health-sq"></span><span id="health">checking</span></small></div>
+    <span class="end"><button id="upbtn">upload</button><a class="btn" href="#/settings">settings</a></span></header>`;
+  if (loaded && !photos.length) html += `<p class="empty">No photos yet. Press the shutter on the camera or below.</p>`;
+  photos.forEach((p, i) => {
+    const d = dayOf(p);
+    if (d !== day) { html += (day ? "</div>" : "") + `<h2 class="day">${esc(d)}</h2><div class="grid">`; day = d; }
+    html += `<a href="#/photo/${esc(p.id)}" class="${i ? "" : "first"}"><img width="600" height="400" loading="lazy"
+      src="${esc(p.dithered_path || p.original_path)}" alt="photo ${esc(p.id)}, ${esc(timeOf(p))}"></a>`;
+  });
+  if (day) html += "</div>";
+  if (pages.has_next) html += `<button class="wide more" id="more">show older photos</button>`;
+  view.innerHTML = html;
+  $("upbtn").onclick = openUpload;
+  if ($("more")) $("more").onclick = async () => { const y = scrollY; await loadPhotos(true); gallery(); scrollTo(0, y); };
+  loadHealth();
+}
+
+// ---- photo page ----
+function lookSrc(p, v) {
+  if (v === "taken") return p.dithered_path || p.original_path;
+  if (v.startsWith("look:")) {
+    const id = v.slice(5);
+    return SAVED_LOOKS.includes(id) && p.extras && p.extras[id] ? p.extras[id] : `/api/photos/${p.id}/looks/${id}`;
+  }
+  return p.extras[v];
+}
+function displayVersion(p, v) {
+  if (v === "taken") return "standard";
+  if (v.startsWith("look:")) { const id = v.slice(5); return SAVED_LOOKS.includes(id) && p.extras && p.extras[id] ? id : v; }
+  return v;
+}
+function downloadHref(p, v) {
+  if (showOriginal) return p.original_path;
+  if (v === "taken") return p.dithered_path ? `/api/download/dithered/${base(p.dithered_path)}` : p.original_path;
+  const src = lookSrc(p, v);
+  return src.startsWith("/api/") ? src + "?download=1" : `/api/download/extra/${base(src)}`;
+}
+function photo(id) {
+  const i = photos.findIndex(p => p.id === id), p = photos[i];
+  if (!p) { if (loaded) location.replace("#/"); return; }
+  if (!(id in details)) {
+    details[id] = null;
+    api(`/api/photos/${encodeURIComponent(id)}`).then(d => { details[id] = d; if (location.hash === "#/photo/" + id) redraw(); }).catch(() => {});
+  }
+  const d = details[id], takenName = d && d.look, taken = takenName && lookBy("name", takenName);
+  const v = version[id] || "taken";
+  const src = showOriginal ? p.original_path : lookSrc(p, v);
+  const chip = (x, t, c) => `<button data-version="${esc(x)}" aria-pressed="${x === v}">${c ? `<b class="led" style="background:${esc(c)}"></b>` : ""}${esc(t)}</button>`;
+  const go = (n, t) => photos[n] ? `<a class="btn" href="#/photo/${esc(photos[n].id)}" data-replace>${t}</a>` : `<button disabled>${t}</button>`;
+  const lookChips = [chip("taken", taken ? `${taken.name} (as taken)` : "as taken", taken && taken.led)]
+    .concat(looks.looks.filter(l => l !== taken).map(l => chip("look:" + l.id, l.name, l.led))).join("");
+  const others = OTHERS.filter(k => p.extras && p.extras[k]);
+  const extActions = actions.filter(a => !a.requires_dithered || p.has_dithered);
+  view.innerHTML = `<header><a class="btn" href="#/">back</a><span class="meta">${i + 1} of ${photos.length}${pages.has_next ? "+" : ""}</span><span class="nav">${go(i - 1, "newer")}${go(i + 1, "older")}</span></header>
+  <div class="photo"><div class="frame" id="frame"><img id="shown" width="600" height="400" src="${esc(src)}" alt="photo ${esc(id)}"><div class="wait" id="wait" hidden>making this look…</div></div>
+  <div><div class="tabs"><button data-orig="0" aria-pressed="${!showOriginal}">on the screen</button><button data-orig="1" aria-pressed="${showOriginal}">original</button></div>
+  ${showOriginal ? "" : `${looks.looks.length ? `<h2 class="sub">looks</h2>` : ""}<div class="chips">${lookChips}</div>
+  ${others.length ? `<h2 class="sub">other versions</h2><div class="chips">${others.map(k => chip(k, k)).join("")}</div>` : ""}`}
+  ${showOriginal ? "" : `<button class="solid wide" id="show">show on camera</button>`}
+  <div class="two"><a class="btn" href="${esc(downloadHref(p, v))}" download>download</a>
+  ${extActions.map(a => `<button data-ext="${esc(a.id)}">send to ${esc(a.action_label || a.label)}</button>`).join("")}</div>
+  ${p.has_dithered ? "" : `<button class="wide" id="remake" style="margin-top:10px">make the screen version</button>`}
+  <dl><div><dt>taken</dt><dd>${esc(dayOf(p))}, ${esc(timeOf(p))}</dd></div>
+  <div><dt>taken with</dt><dd>${d ? esc(takenName ? takenName.toLowerCase() : "no look recorded") : "…"}</dd></div>
+  <div><dt>photo</dt><dd>${esc(id)}</dd></div><div><dt>original</dt><dd>${esc(sizeOf(p.file_size))}</dd></div></dl>
+  <button class="danger" id="delete">delete this photo</button></div></div>`;
+  setBusy();
+  const img = $("shown");
+  if (src.startsWith("/api/") && !img.complete) { $("wait").hidden = false; img.onload = img.onerror = () => { $("wait").hidden = true; }; }
+  img.addEventListener("error", () => { if (src.startsWith("/api/")) note("the camera couldn't make that look", 5000); });
+  if ($("show")) $("show").onclick = () => onScreen(`showing ${id}`,
+    () => api(`/api/display/${encodeURIComponent(id)}?version=${encodeURIComponent(displayVersion(p, v))}`, {method: "POST"}), true);
+  if ($("remake")) $("remake").onclick = async () => {
+    try { note("making it…", 0); await api(`/api/photos/${encodeURIComponent(id)}/reprocess`, {method: "POST"}); await loadPhotos(); redraw(); note("done"); }
+    catch (e) { note(e.message, 6000); } };
+  view.querySelectorAll("[data-ext]").forEach(b => b.onclick = async () => {
+    const t = b.textContent; b.disabled = true; b.textContent = "sending…"; ping();
+    try { const r = await api(`/api/extensions/${encodeURIComponent(b.dataset.ext)}/photos/${encodeURIComponent(id)}`, {method: "POST"}); note(r.message || "sent"); }
+    catch (e) { note(e.message, 6000); }
+    b.disabled = false; b.textContent = t;
+  });
+  $("delete").onclick = () => ask("delete this photo?", "The original and every version are removed from the camera. This can't be undone.", "delete", async () => {
+    try {
+      await api(`/api/photos/${encodeURIComponent(id)}`, {method: "DELETE"});
+      photos = photos.filter(x => x.id !== id); note("photo deleted");
+      location.replace(photos[i] ? "#/photo/" + photos[i].id : photos[i - 1] ? "#/photo/" + photos[i - 1].id : "#/");
+    } catch (e) { note(e.message, 6000); }
+  });
+  const on = view.querySelector(".chips [aria-pressed=true]"); if (on && on.parentNode.scrollWidth > on.parentNode.clientWidth) on.parentNode.scrollLeft = on.offsetLeft - 120;
+  let x0, y0; const f = $("frame");
+  f.ontouchstart = e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; };
+  f.ontouchend = e => { const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0, n = photos[i + (dx < 0 ? 1 : -1)];
+    if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(dy) && n) location.replace("#/photo/" + n.id); };
+}
+function redraw() { const y = scrollY; route(true); scrollTo(0, y); }
+
+// ---- upload a picture ----
+let upBlob = null, upBold = true;
+function openUpload() {
+  upBlob = null; $("up-file").value = ""; $("up-preview").hidden = true; $("up-send").disabled = true; $("upload").showModal();
+}
+$("up-file").onchange = () => {
+  const file = $("up-file").files[0]; if (!file) return;
+  const img = new Image(), url = URL.createObjectURL(file);
+  img.onload = () => {
+    // Crop from the middle to fill 1200x800, as the camera would.
+    const c = $("up-preview"), x = c.getContext("2d"), W = 1200, H = 800;
+    const s = Math.max(W / img.naturalWidth, H / img.naturalHeight), w = W / s, h = H / s;
+    x.drawImage(img, (img.naturalWidth - w) / 2, (img.naturalHeight - h) / 2, w, h, 0, 0, W, H);
+    URL.revokeObjectURL(url); c.hidden = false;
+    c.toBlob(b => { upBlob = b; $("up-send").disabled = busy || !b; }, "image/jpeg", 0.92);
+  };
+  img.onerror = () => { URL.revokeObjectURL(url); note("this browser can't open that picture; try a JPEG or PNG", 6000); };
+  img.src = url;
+};
+$("up-send").onclick = async () => {
+  if (!upBlob) return;
+  $("up-send").disabled = true; $("upload").close(); ping();
+  const r = await onScreen("sending the picture", async () => {
+    const x = await api(`/api/upload?bold=${upBold}`, {method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: upBlob});
+    await loadPhotos(); if (last === "") gallery(); // show it straight away, while the screen draws
+    return x;
+  }, false);
+  if (r && !r.shown) note(r.message, 6000);
+};
+
+// ---- settings ----
+const num = (path, name, min, max, step, help, int) => ({path, name, type: "number", min, max, step, help, int});
+const sel = (path, name, options, help) => ({path, name, type: "select", options, help});
+const sw = (path, name, help) => ({path, name, type: "switch", help});
+const txt = (path, name, help, secret) => ({path, name, type: secret ? "password" : "text", help, secret});
+const act = (text, run, danger) => ({act: text, run, danger});
+const onOff = [[true, "on"], [false, "off"]];
+const SECTIONS = {
+  picture: ["picture", "colour, tone and dithering", [
+    num("processing.saturation", "saturation", 0, 2, 0.05, "Blends between muted and strong inks. 0.55 to 0.70 looks natural."),
+    num("processing.brightness_factor", "brightness", 0.1, 3, 0.05, "1.0 to 1.1 works best."),
+    num("processing.color_factor", "colour", 0.1, 3, 0.05, "1.1 to 1.3 works best."),
+    sel("processing.tone_curve", "tone curve", [["none", "none"], ["lift_shadows_gentle", "lift shadows, gentle"], ["lift_shadows_strong", "lift shadows, stronger"],
+      ["s_curve_gentle", "s-curve, gentle"], ["s_curve_strong", "s-curve, stronger"]], "Lifting shadows keeps detail in dark areas. The s-curve adds contrast but loses it."),
+    sel("processing.dithering_method", "dithering", [["floyd_steinberg", "floyd steinberg"], ["knoll", "knoll (blue noise)"]], "Knoll gives a finer, more even pattern and takes about 0.3 seconds longer."),
+    sel("processing.date_stamp", "date stamp", [["off", "off"], ["bottom_right", "bottom right"], ["bottom_left", "bottom left"], ["top_right", "top right"], ["top_left", "top left"]], "On the saved dithered photo only."),
+    sel("processing.date_stamp_colour", "date stamp colour", [["red", "red"], ["yellow", "yellow"], ["white", "white"]])]],
+  camera: ["camera", "exposure, focus and original photos", [
+    num("camera.exposure_value", "exposure", -2, 2, 0.25, "Higher is brighter. A look such as Bright +1 adds to this."),
+    num("camera.sharpness", "sharpness", 0, 10, 1, null, true),
+    sel("camera.autofocus_mode", "autofocus", [[0, "manual"], [1, "auto"], [2, "continuous"]]),
+    sel("camera.full_resolution_originals", "original photos", [[true, "full resolution (1944x1296)"], [false, "capture size"]], "The screen image is the same either way."),
+    num("camera.resolution.width", "capture width", 100, 4000, 1, "Used for the screen image, and for originals when they aren't full resolution. 1200 is best.", true),
+    num("camera.resolution.height", "capture height", 100, 4000, 1, "800 is best.", true),
+    txt("system.camera_name", "camera name", "Added to Are.na uploads.")]],
+  screen: ["screen and dial", "refresh speed, info strip and dial", [
+    sel("display.fast_refresh", "screen refresh", [[false, "standard (about 21 seconds)"], [true, "fast (about 11 seconds, experimental)"]], "Fast mode drives the screen harder. Long-term effects are untested."),
+    sw("display.info_strip", "info strip", "Battery, look and time along the bottom of the screen."),
+    sw("dial.enabled", "dial", "Turning it picks the look for the next photo. You can also pick it here, from the bar at the bottom."),
+    sw("system.show_dashboard_qr_on_wifi_connect", "show dashboard address when wifi connects"),
+    act("show dashboard address now", () => onScreen("showing the address", () => api("/api/dashboard/qr", {method: "POST"}), true)),
+    act("clear the screen", () => onScreen("clearing the screen", () => api("/api/display/clear", {method: "POST"}), true))]],
+  power: ["power", "switching off and starting up", [
+    sw("system.auto_timeout_enabled", "switch off when idle", "Saves battery. You turn the camera back on by hand."),
+    num("system.auto_timeout_minutes", "minutes before switching off", 1, 60, 1, null, true),
+    sw("system.capture_on_startup", "take a photo on startup")]],
+  sharing: ["saving and sharing", "immich, are.na and downloads", [
+    sw("extensions.immich.enabled", "immich backup", "Uploads new photos while on home wifi. Never deletes any."),
+    txt("extensions.immich.server_url", "immich address", "For example http://192.168.1.10:2283"),
+    txt("extensions.immich.home_ssid", "home wifi name"),
+    txt("extensions.immich.api_key", "immich api key", null, true),
+    sw("extensions.arena.enabled", "are.na upload"),
+    txt("extensions.arena.channel", "are.na channel"),
+    txt("extensions.arena.access_token", "are.na access token", null, true),
+    sw("exports.upscale_dithered_2x", "double-size dithered downloads", "Looks sharper on social media."),
+    act("download all photos", downloadAll)]],
+  health: ["health and updates", "storage, logs and software", [
+    {facts: true},
+    act("check for updates", checkUpdates),
+    act("show logs", showLogs),
+    num("system.auto_refresh_interval", "refresh this page every (seconds)", 5, 300, 5, "Only while the page is open on screen.", true),
+    act("reset settings to defaults", () => ask("reset settings to defaults?", "Every setting goes back to how it was when the camera was set up, and saved keys and tokens are forgotten. Photos are kept.", "reset", resetSettings), true),
+    act("delete all photos", () => ask("delete all photos?", "Every photo and every version is removed from the camera. This can't be undone.", "delete all", deleteAll), true)]]
+};
+const FIELDS = Object.values(SECTIONS).flatMap(s => s[2]).filter(f => f.path);
+let edits = {}, forget = {};
+const getPath = (o, path) => path.split(".").reduce((a, k) => a == null ? a : a[k], o);
+function current(f) {
+  if (f.path in edits) return edits[f.path];
+  let v = getPath(settings, f.path);
+  if (f.path === "processing.dithering_method" && v === "ordered") v = "knoll";
+  return f.secret ? "" : v;
+}
+const changed = () => Object.keys(edits).length > 0 || Object.keys(forget).length > 0;
+function setEdit(f, value) {
+  const saved = f.secret ? "" : getPath(settings, f.path);
+  if (String(value) === String(saved)) delete edits[f.path]; else edits[f.path] = value;
+  bars();
+}
+function settingsList() {
+  view.innerHTML = `<div class="narrow"><header><a class="btn" href="#/">back</a><h1>settings</h1><span></span></header><nav class="list">
+    ${Object.entries(SECTIONS).map(([k, [t, d]]) => `<a href="#/settings/${k}">${esc(t)}<small>${esc(d)}</small></a>`).join("")}</nav>
+    <p class="sub" style="margin-top:24px">The previous dashboard is still at <a href="/old">/old</a> for now.</p></div>`;
+}
+function section(key) {
+  if (!SECTIONS[key]) { location.replace("#/settings"); return; }
+  if (!settings) { view.innerHTML = `<p class="empty">loading settings…</p>`; loadSettings().then(() => { if (settings) redraw(); else note("can't load settings", 6000); }); return; }
+  const [title, , items] = SECTIONS[key], help = f => f.help ? `<span class="help">${esc(f.help)}</span>` : "";
+  view.innerHTML = `<div class="narrow"><header><a class="btn" href="#/settings">back</a><h1>${esc(title)}</h1><span></span></header>` + items.map((f, i) => {
+    if (f.facts) return `<dl id="facts"><div><dt>camera</dt><dd>checking…</dd></div></dl>`;
+    if (f.act) return `<div class="acts"><button class="${f.danger ? "danger" : ""}" data-act="${i}">${esc(f.act)}</button></div>`;
+    const id = "f-" + f.path.replace(/\./g, "-"), v = current(f);
+    if (f.type === "switch") return `<div class="field sw"><label id="l-${id}">${esc(f.name)}</label><button class="switch" role="switch" data-field="${esc(f.path)}" aria-checked="${!!v}" aria-labelledby="l-${id}">${v ? "on" : "off"}</button>${help(f)}</div>`;
+    let input;
+    if (f.type === "select") input = `<select id="${id}" data-field="${esc(f.path)}">${f.options.map(([o, t], n) => `<option value="${n}"${String(o) === String(v) ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+    else input = `<input id="${id}" data-field="${esc(f.path)}" type="${f.type}" value="${esc(v)}" ${f.type === "number" ? `min="${f.min}" max="${f.max}" step="${f.step}" inputmode="decimal"` : 'autocomplete="off" autocapitalize="off" spellcheck="false"'}>`;
+    let extra = "";
+    if (f.secret) {
+      const flag = getPath(settings, f.path + "_configured"), gone = forget[f.path];
+      extra = `<span class="help">${gone ? "The saved one will be forgotten when you save." : flag ? "One is saved. Leave blank to keep it." : "None saved."}</span>`
+        + (flag && !gone ? `<button class="forget" data-forget="${esc(f.path)}">forget the saved one</button>` : "");
+    }
+    return `<div class="field"><label for="${id}">${esc(f.name)}</label>${input}${help(f)}${extra}</div>`;
+  }).join("") + "</div>";
+  view.querySelectorAll("[data-act]").forEach(b => b.onclick = () => { ping(); items[b.dataset.act].run(); });
+  if ($("facts")) loadHealth().then(h => {
+    if (!h || !$("facts")) return;
+    $("facts").innerHTML = [["camera", h.service.message.toLowerCase()], ["current issues", h.issues.length ? h.issues.join(", ") : "none"],
+      ["storage", h.storage], ["battery", h.battery == null ? "unavailable" : h.battery + "%"], ["last activity", h.last_activity || "none recorded"]]
+      .map(([a, b]) => `<div><dt>${esc(a)}</dt><dd>${esc(b)}</dd></div>`).join("");
+  });
+}
+function bars() {
+  const c = changed(), inSettings = location.hash.startsWith("#/settings");
+  $("savebar").hidden = !c; $("bar").hidden = c || inSettings;
+  $("note").style.bottom = $("bar").hidden && !c ? 0 : "";
+}
+function buildPayload() {
+  const out = {};
+  for (const [path, value] of Object.entries(edits)) {
+    const keys = path.split("."); let o = out;
+    keys.slice(0, -1).forEach(k => o = o[k] = o[k] || {});
+    o[keys[keys.length - 1]] = value;
+  }
+  for (const path of Object.keys(forget)) {
+    const keys = path.split("."); let o = out;
+    keys.slice(0, -1).forEach(k => o = o[k] = o[k] || {});
+    o[keys[keys.length - 1] + "_clear"] = true;
+  }
+  return out;
+}
+$("save").onclick = async () => {
+  try {
+    await api("/api/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(buildPayload())});
+    edits = {}; forget = {}; await loadSettings(); await Promise.all([loadLooks(), loadActions()]);
+    scheduleRefresh(); bars(); redraw(); note("settings saved");
+  } catch (e) { note("not saved: " + e.message, 7000); }
+};
+$("undo").onclick = () => { edits = {}; forget = {}; bars(); redraw(); };
+async function resetSettings() {
+  const defaults = {
+    camera: {resolution: {width: 1200, height: 800}, full_resolution_originals: true, exposure_value: 0, sharpness: 3, autofocus_mode: 2},
+    processing: {saturation: 0.6, brightness_factor: 1.1, color_factor: 1.4, dithering_method: "floyd_steinberg", tone_curve: "lift_shadows_strong", date_stamp: "bottom_right", date_stamp_colour: "red"},
+    display: {fast_refresh: false, info_strip: true}, dial: {enabled: false},
+    system: {camera_name: "", auto_refresh_interval: 30, auto_timeout_enabled: true, auto_timeout_minutes: 10, capture_on_startup: true, show_dashboard_qr_on_wifi_connect: true},
+    exports: {upscale_dithered_2x: false},
+    extensions: {arena: {enabled: false, channel: "", access_token: "", access_token_clear: true}, immich: {enabled: false, server_url: "", home_ssid: "", api_key: "", api_key_clear: true}}
+  };
+  try {
+    await api("/api/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(defaults)});
+    edits = {}; forget = {}; await loadSettings(); await Promise.all([loadLooks(), loadActions()]); bars(); redraw(); note("settings reset");
+  } catch (e) { note(e.message, 6000); }
+}
+async function checkUpdates() {
+  note("checking for updates…", 0);
+  try {
+    const r = await api("/api/update/status");
+    if (!r.can_update) { note(r.message || "you have the latest version", 6000); return; }
+    $("note").hidden = true;
+    ask("install the update?", (r.message || "An update is available.") + " The camera restarts when it's finished, which takes a few minutes. Don't switch it off meanwhile.", "install", async () => {
+      note("installing the update, don't switch the camera off…", 0);
+      try { const x = await api("/api/update/install", {method: "POST"}); note(x.message || "installed, the camera is restarting", 0); }
+      catch (e) { note(e.message, 8000); }
+    });
+  } catch (e) { note(e.message, 6000); }
+}
+async function showLogs() {
+  $("logs-text").textContent = "loading…"; $("logs").showModal();
+  try { const r = await fetch("/api/diagnostics/logs", {cache: "no-store"}); $("logs-text").textContent = await r.text(); }
+  catch (e) { $("logs-text").textContent = "couldn't load the logs: " + e.message; }
+}
+async function poll(progressUrl, label) {
+  for (;;) {
+    await new Promise(r => setTimeout(r, 1000));
+    const p = await api(progressUrl);
+    if (["completed", "error", "aborted"].includes(p.status)) return p;
+    note(`${label} ${p.processed || 0} of ${p.total || "?"}`, 0);
+    if (p.total) $("note-fill").style.width = (p.processed / p.total) * 100 + "%";
+  }
+}
+async function downloadAll() {
+  try {
+    note("preparing your download…", 0);
+    await api("/api/photos/download-all/start", {method: "POST"});
+    const p = await poll("/api/photos/download-all/progress", "packing photo");
+    if (p.status !== "completed") { note(p.message || "download stopped", 6000); return; }
+    note("downloading");
+    location.href = "/api/photos/download-all/result";
+  } catch (e) { note(e.message, 6000); }
+}
+async function deleteAll() {
+  try {
+    note("deleting…", 0);
+    const r = await api("/api/photos/delete-all/start", {method: "POST"});
+    if (r.status === "started") { const p = await poll("/api/photos/delete-all/progress", "deleting photo"); note(p.message || "done", 6000); }
+    else note(r.message || "no photos to delete");
+    photos = []; await loadPhotos();
+  } catch (e) { note(e.message, 6000); }
+}
+
+// ---- routing and refresh ----
+function route(keepScroll) {
+  const [, a, b] = location.hash.split("/");
+  if (a === "photo") { if (last !== "photo") showOriginal = false; photo(b); }
+  else if (a === "settings") b ? section(b) : settingsList();
+  else gallery();
+  if (!keepScroll) scrollTo(0, a ? 0 : lastScroll);
+  last = a || ""; bars();
+}
+addEventListener("scroll", () => { if (last === "" && !location.hash.split("/")[1]) lastScroll = scrollY; }, {passive: true});
+function scheduleRefresh() {
+  clearInterval(refreshTimer);
+  const s = (settings && settings.system && settings.system.auto_refresh_interval) || 30;
+  refreshTimer = setInterval(refresh, s * 1000);
+}
+async function refresh() {
+  // Asking for photos keeps the camera awake, so only while the page is on screen.
+  if (document.visibilityState !== "visible" || busy) return;
+  const before = photos.map(p => p.id).join();
+  await loadPhotos();
+  if (last === "" && photos.map(p => p.id).join() !== before) { const y = scrollY; gallery(); scrollTo(0, y); }
+  else if (last === "") loadHealth();
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { refresh(); loadLooks(); } });
+setInterval(() => { if (document.visibilityState === "visible") loadHealth(); }, 60000);
+
+document.addEventListener("click", e => {
+  const t = e.target.closest("[data-close],[data-look],[data-orig],[data-version],[data-replace],[data-bold],[data-forget],.switch"); if (!t) return;
+  const d = t.dataset, id = location.hash.split("/")[2];
+  if ("close" in d) t.closest("dialog").close();
+  else if (d.look) chooseLook(d.look);
+  else if (d.orig) { showOriginal = d.orig === "1"; redraw(); }
+  else if (d.version) { version[id] = d.version; redraw(); }
+  else if ("replace" in d) { e.preventDefault(); location.replace(t.hash); }
+  else if (d.bold) { upBold = d.bold === "1"; document.querySelectorAll("[data-bold]").forEach(b => b.setAttribute("aria-pressed", b === t)); }
+  else if (d.forget) { forget[d.forget] = true; bars(); redraw(); }
+  else if (d.field) { const f = FIELDS.find(f => f.path === d.field); const v = !current(f); setEdit(f, v); t.setAttribute("aria-checked", v); t.textContent = v ? "on" : "off"; }
+});
+view.addEventListener("input", e => {
+  const f = FIELDS.find(f => f.path === e.target.dataset.field); if (!f) return;
+  let v = e.target.value;
+  if (f.type === "select") v = f.options[+v][0];
+  else if (f.type === "number") { v = f.int ? parseInt(v, 10) : parseFloat(v); if (Number.isNaN(v)) v = e.target.value; }
+  else v = v.trim();
+  setEdit(f, v);
+});
+document.querySelectorAll("dialog").forEach(d => d.addEventListener("click", e => { if (e.target === d) d.close(); }));
+document.addEventListener("pointerdown", ping, {passive: true});
+$("lookbtn").onclick = openLooks;
+$("shutter").onclick = async () => {
+  ping();
+  const r = await onScreen("photo taken, drawing it", async () => {
+    const x = await api("/api/capture", {method: "POST"});
+    setTimeout(async () => { await loadPhotos(); if (last === "") gallery(); }, 3000); // saved in the background
+    return x;
+  }, false);
+  if (r) { await loadPhotos(); if (last === "") gallery(); }
+};
+addEventListener("hashchange", () => route());
+history.scrollRestoration = "manual";
+(async () => {
+  route();
+  await Promise.all([loadPhotos(), loadSettings(), loadLooks(), loadActions()]);
+  scheduleRefresh(); route(true);
+})();
+</script>
+</body>
+</html>
